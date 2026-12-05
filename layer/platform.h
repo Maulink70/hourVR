@@ -76,6 +76,7 @@ void setTestKeys(const int* vks, int count); // count < 0: back to the real keyb
 bool padButtonDown(const PadButton& button); // false when the device is not plugged in
 void padsLearnBegin();                        // to choose a button: forget what is held down now...
 bool padsLearnPoll(PadButton& pressed);       // ...then report the first button newly pressed, on any controller
+int padsCount();                              // controllers found by the last listing
 void padsStop();                              // closes the devices
 void setTestPad(const char* device, const char* name, int button); // test hook; device null: the real controllers
 

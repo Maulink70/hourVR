@@ -211,6 +211,10 @@ bool padsLearnPoll(PadButton& pressed) {
     return found;
 }
 
+int padsCount() {
+    return static_cast<int>(g_devices.size());
+}
+
 void padsStop() {
     for (Device& device : g_devices) {
         if (device.dev) {

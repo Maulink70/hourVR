@@ -80,6 +80,121 @@ namespace HourVR
         }
     }
 
+    /// <summary>
+    /// A box that takes either a keyboard key (with Ctrl, Alt, Shift) or a button of a game controller
+    /// (steering wheel, throttle...): click it, then press the key or the button.
+    /// </summary>
+    internal sealed class KeyOrButtonBox : TextBox
+    {
+        private string hotkey = "", button = "";
+        private readonly Timer watch = new Timer { Interval = 40 };
+        public event EventHandler ValueChanged;
+
+        public KeyOrButtonBox()
+        {
+            ReadOnly = true;
+            ShortcutsEnabled = false;
+            TextAlign = HorizontalAlignment.Center;
+            Cursor = Cursors.Hand;
+            BackColor = SystemColors.Window;
+            watch.Tick += delegate { Watch(); };
+        }
+
+        /// <summary>The keyboard key ("Ctrl+F10"), empty when a controller button or nothing is chosen.</summary>
+        public string Hotkey { get { return hotkey; } }
+
+        /// <summary>The controller button as written in the settings file ("device|number|name"), or empty.</summary>
+        public string Button { get { return button; } }
+
+        public void SetValue(string key, string padButton)
+        {
+            hotkey = key ?? "";
+            button = padButton ?? "";
+            if (!Focused) ShowValue();
+        }
+
+        /// <summary>"Bouton 8 – FANATEC Wheel" for "device|7|FANATEC Wheel"; empty when the text is not a button.</summary>
+        internal static string ButtonLabel(string padButton)
+        {
+            string[] parts = (padButton ?? "").Split('|');
+            int number;
+            if (parts.Length < 2 || parts[0].Trim().Length == 0) return "";
+            if (!int.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out number)
+                || number < 0) return "";
+            string name = parts.Length > 2 ? parts[2].Trim() : "";
+            return "Bouton " + (number + 1) + (name.Length == 0 ? "" : " – " + name);
+        }
+
+        private void ShowValue()
+        {
+            string label = ButtonLabel(button);
+            Text = label.Length > 0 ? label : hotkey.Length > 0 ? hotkey.Replace("+", " + ") : "(aucune) clique, puis appuie";
+        }
+
+        protected override void OnEnter(EventArgs e)
+        {
+            base.OnEnter(e);
+            BackColor = Color.FromArgb(255, 244, 200);
+            Text = "Appuie sur une touche ou un bouton du volant…";
+            Pads.Begin(); // without controllers, the keyboard still works
+            watch.Start();
+        }
+
+        protected override void OnLeave(EventArgs e)
+        {
+            base.OnLeave(e);
+            watch.Stop();
+            Pads.Stop();
+            BackColor = SystemColors.Window;
+            ShowValue();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) watch.Dispose();
+            base.Dispose(disposing);
+        }
+
+        private void Watch()
+        {
+            string pressed = Pads.Poll();
+            if (pressed == null) return;
+            Choose("", pressed);
+        }
+
+        private void Choose(string key, string padButton)
+        {
+            watch.Stop();
+            if (key != hotkey || padButton != button)
+            {
+                hotkey = key;
+                button = padButton;
+                EventHandler handler = ValueChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
+            }
+            if (Parent != null) Parent.SelectNextControl(this, true, true, true, true);
+            if (Focused) ShowValue();
+        }
+
+        // Every key goes through here first, including Tab, F10 and the Alt combinations.
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            int vk = (int)(keyData & Keys.KeyCode);
+            if (HotkeyText.IsModifier(vk)) return true; // wait for the real key
+            bool ctrl = (keyData & Keys.Control) != 0, alt = (keyData & Keys.Alt) != 0, shift = (keyData & Keys.Shift) != 0;
+            bool bare = !ctrl && !alt && !shift;
+            if (bare && vk == (int)Keys.Escape) // cancel
+            {
+                if (Parent != null) Parent.SelectNextControl(this, true, true, true, true);
+                if (Focused) ShowValue();
+                return true;
+            }
+            if (bare && (vk == (int)Keys.Back || vk == (int)Keys.Delete)) Choose("", ""); // nothing
+            else Choose(HotkeyText.Format(ctrl, alt, shift, vk), "");
+            return true;
+        }
+    }
+
     /// <summary>A rough picture of the panel as it will look in the headset.</summary>
     internal sealed class PreviewPanel : Panel
     {

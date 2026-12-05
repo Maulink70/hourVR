@@ -47,6 +47,7 @@ namespace HourVR
         // Display tab
         private CheckBox chkVisible, chkDate, chk24h;
         private HotkeyBox keyToggle, keyPlace, keyMenu;
+        private KeyOrButtonBox keyCenter;
         private TrackBar trkSize, trkBrightness, trkBackground;
         private Label lblSize, lblBrightness, lblBackground;
         private Button btnColor;
@@ -75,7 +76,7 @@ namespace HourVR
 
         // The window is laid out in the pixels of a screen at 100 %, then enlarged as a whole by the
         // scale Windows uses for text (125 %, 150 %...), so boxes and text always grow together.
-        private static readonly Size DesignSize = new Size(500, 600);
+        private static readonly Size DesignSize = new Size(500, 630);
         private readonly float scale;
         private readonly float fontScale; // 1, except in the layout test, which imitates other screens
 
@@ -134,13 +135,13 @@ namespace HourVR
 
             SuspendLayout();
             BuildHeader();
-            tabs = new TabControl { Location = new Point(12, 70), Size = new Size(476, 494) };
+            tabs = new TabControl { Location = new Point(12, 70), Size = new Size(476, 524) };
             tabs.TabPages.Add(BuildDisplayTab());
             tabs.TabPages.Add(BuildAlarmTab());
             tabs.TabPages.Add(BuildPositionTab());
             tabs.TabPages.Add(BuildProgramTab());
             Controls.Add(tabs);
-            lblStatus = new Label { Location = new Point(14, 572), Size = new Size(472, 20), ForeColor = SystemColors.GrayText, AutoEllipsis = true };
+            lblStatus = new Label { Location = new Point(14, 602), Size = new Size(472, 20), ForeColor = SystemColors.GrayText, AutoEllipsis = true };
             Controls.Add(lblStatus);
             ScaleAll(this);
             ClientSize = WantedClientSize;
@@ -452,7 +453,20 @@ namespace HourVR
             y += 38;
 
             numX = PositionField(page, "Gauche / droite", "cm", "− gauche, + droite", y, -300, 300, "x_cm");
-            y += 32;
+            y += 31;
+            // The key, or the button of the steering wheel, that puts the clock back in front of the player in the game.
+            Caption(page, "Touche « centrer »", y);
+            keyCenter = new KeyOrButtonBox { Location = new Point(184, y), Size = new Size(268, 23) };
+            keyCenter.ValueChanged += delegate
+            {
+                Mutate(delegate (IniFile file)
+                {
+                    file.Set(Settings.General, "touche_centrer", keyCenter.Hotkey);
+                    file.Set(Settings.General, "bouton_centrer", keyCenter.Button);
+                });
+            };
+            page.Controls.Add(keyCenter);
+            y += 31;
             numY = PositionField(page, "Hauteur", "cm", "0 = hauteur des yeux", y, -300, 300, "y_cm");
             y += 32;
             numDistance = PositionField(page, "Distance", "cm", "devant toi", y, -300, 300, "distance_cm");
@@ -682,6 +696,7 @@ namespace HourVR
                 chkVisible.Checked = ini.GetBool(Settings.General, "afficher_heure", true);
                 keyToggle.Hotkey = ini.Get(Settings.General, "touche_afficher", Settings.DefaultToggleKey);
                 keyPlace.Hotkey = ini.Get(Settings.General, "touche_placer", Settings.DefaultPlaceKey);
+                keyCenter.SetValue(ini.Get(Settings.General, "touche_centrer", ""), ini.Get(Settings.General, "bouton_centrer", ""));
                 keyMenu.Hotkey = ini.Get(Settings.General, "touche_reglage", Settings.DefaultMenuKey);
                 numMenuClose.Value = ini.GetInt(Settings.General, "menu_fermeture_s", 15, 3, 99);
                 chkDate.Checked = ini.GetBool(Settings.General, "afficher_date", true);
@@ -736,8 +751,8 @@ namespace HourVR
                                   + "Quand elle sonne, un message rouge passe devant tes yeux, où que tu regardes. "
                                   + toggle + " l'arrête ; sinon elle s'arrête seule après la durée choisie.";
                 string menu = keyMenu.Hotkey.Length == 0 ? "la touche choisie" : keyMenu.Hotkey.Replace("+", " + ");
-                lblPlaceHelp.Text = "Dans le jeu : " + menu + " ouvre ou ferme le menu (Ctrl + flèches). On y centre l'heure "
-                                  + "et on y choisit le bouton du volant qui la recentre. " + place + " la pose là où tu regardes.\r\n"
+                lblPlaceHelp.Text = "Dans le jeu : regarde droit devant et appuie sur la touche « centrer », l'heure revient devant toi. "
+                                  + menu + " ouvre ou ferme le menu (Ctrl + flèches). " + place + " pose l'heure là où tu regardes.\r\n"
                                   + "La position est gardée pour ce jeu (sinon celle de « Tous les jeux »).";
             }
             finally
