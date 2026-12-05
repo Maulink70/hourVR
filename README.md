@@ -1,2 +1,76 @@
 # hourVR
-Overlay VR
+
+<img src="docs/icone.png" width="96" align="right" alt="Icône hourVR">
+
+L'heure, la date et une alarme dans tes jeux VR.
+
+hourVR est une couche OpenXR : elle se charge toute seule avec chaque jeu OpenXR
+(Automobilista 2, Assetto Corsa EVO, MSFS 2024…), sans SteamVR, à côté des autres
+couches (NextLevelXR, RaceLab…). Elle fonctionne avec les jeux Direct3D 11 et Direct3D 12.
+
+## Installer
+
+1. Télécharge **hourVR.exe** : [dernière version](https://github.com/Maulink70/hourVR/releases/latest/download/hourVR.exe)
+   (ou, tant qu'il n'y a pas de version stable, la [version de test](https://github.com/Maulink70/hourVR/releases/download/dev/hourVR.exe)).
+2. Double-clique sur le fichier. Si Windows affiche « Windows a protégé votre ordinateur »,
+   clique sur **Informations complémentaires**, puis **Exécuter quand même**
+   (le programme n'est pas signé).
+3. Réponds **Oui** à « Installer hourVR sur ce PC ? », puis **Oui** à la demande
+   d'autorisation de Windows (une seule fois, pour déclarer l'overlay à OpenXR).
+4. La fenêtre de réglages s'ouvre. Un raccourci **hourVR** est créé sur le bureau.
+
+Le fichier téléchargé peut ensuite être supprimé : le programme est installé dans
+`C:\ProgramData\hourVR`.
+
+## Dans le jeu
+
+| Touche | Effet |
+| --- | --- |
+| **Ctrl + F12** | Affiche ou masque l'heure. Pendant une alarme : arrête l'alarme. |
+| **Ctrl + F11** | Pose l'heure à l'endroit que tu regardes, pour ce jeu. |
+
+Les deux touches se changent dans le programme.
+
+L'heure est fixe dans le cockpit, comme une montre posée sur le tableau de bord.
+Pour la placer : regarde l'endroit voulu et appuie sur **Ctrl + F11**. La position
+est gardée séparément pour chaque jeu.
+
+## Le programme de réglages
+
+- **Affichage** : afficher ou masquer, touche, date, format 24 h, taille et couleur
+  des caractères, police, fond sombre.
+- **Alarme** : heure de l'alarme (ou « sonner dans 30 min »), message, son, répétition.
+  Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.
+  Quand elle sonne, un message rouge passe devant tes yeux.
+- **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu.
+- **Programme** : mises à jour, réparation, désinstallation.
+
+Les réglages s'appliquent tout de suite, même pendant que le jeu tourne.
+Le programme n'a pas besoin de rester ouvert.
+
+## Mises à jour
+
+Le programme vérifie à chaque ouverture s'il existe une version plus récente et
+propose de l'installer : il n'y a rien à télécharger à la main. Onglet **Programme**,
+bouton **Vérifier les mises à jour** pour le faire sur demande.
+
+## En cas de souci
+
+- L'heure n'apparaît pas : ouvre hourVR, onglet **Programme**, **Réparer l'installation**.
+  Vérifie aussi que « Afficher l'heure dans le casque » est coché.
+- Le journal `C:\ProgramData\hourVR\hourVR.log` dit, pour chaque jeu, si l'overlay
+  s'est chargé.
+- Pour couper l'overlay sans le désinstaller : décoche « Afficher l'heure dans le casque ».
+
+## Pour les développeurs
+
+```
+layer/        la couche OpenXR (C++) : logique, dessin du panneau, Direct3D 11/12
+app/          le programme de réglages, d'installation et de mise à jour (C#, .NET Framework 4.8)
+tests/        tests de la logique + test complet contre un faux runtime OpenXR
+third_party/  en-têtes OpenXR (Khronos, licence Apache 2.0)
+```
+
+GitHub Actions compile tout à chaque push (`.github/workflows/build.yml`), lance les
+tests et publie le résultat : une version normale depuis `main`, la version de test
+`dev` depuis les autres branches. Le numéro de version se change dans le fichier `VERSION`.

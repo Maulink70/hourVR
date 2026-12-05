@@ -1,0 +1,188 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Windows.Forms;
+
+namespace HourVR
+{
+    /// <summary>A box that records the key combination pressed while it has the focus.</summary>
+    internal sealed class HotkeyBox : TextBox
+    {
+        private string hotkey = "";
+        public event EventHandler HotkeyChanged;
+
+        public HotkeyBox()
+        {
+            ReadOnly = true;
+            ShortcutsEnabled = false;
+            TextAlign = HorizontalAlignment.Center;
+            Cursor = Cursors.Hand;
+            BackColor = SystemColors.Window;
+        }
+
+        public string Hotkey
+        {
+            get { return hotkey; }
+            set
+            {
+                hotkey = value ?? "";
+                ShowValue();
+            }
+        }
+
+        private void ShowValue()
+        {
+            Text = hotkey.Length == 0 ? "(aucune)" : hotkey.Replace("+", " + ");
+        }
+
+        protected override void OnEnter(EventArgs e)
+        {
+            base.OnEnter(e);
+            BackColor = Color.FromArgb(255, 244, 200);
+            Text = "Appuie sur la touche…";
+        }
+
+        protected override void OnLeave(EventArgs e)
+        {
+            base.OnLeave(e);
+            BackColor = SystemColors.Window;
+            ShowValue();
+        }
+
+        // Every key goes through here first, including Tab, F10 and the Alt combinations.
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            int vk = (int)(keyData & Keys.KeyCode);
+            if (HotkeyText.IsModifier(vk)) return true; // wait for the real key
+            bool ctrl = (keyData & Keys.Control) != 0, alt = (keyData & Keys.Alt) != 0, shift = (keyData & Keys.Shift) != 0;
+            bool bare = !ctrl && !alt && !shift;
+            if (bare && vk == (int)Keys.Escape)
+            {
+                LeaveBox(); // cancel
+                return true;
+            }
+            string value = bare && (vk == (int)Keys.Back || vk == (int)Keys.Delete) ? "" : HotkeyText.Format(ctrl, alt, shift, vk);
+            if (value != hotkey)
+            {
+                hotkey = value;
+                EventHandler handler = HotkeyChanged;
+                if (handler != null) handler(this, EventArgs.Empty);
+            }
+            LeaveBox();
+            return true;
+        }
+
+        private void LeaveBox()
+        {
+            if (Parent != null) Parent.SelectNextControl(this, true, true, true, true);
+            if (Focused) ShowValue();
+        }
+    }
+
+    /// <summary>A rough picture of the panel as it will look in the headset.</summary>
+    internal sealed class PreviewPanel : Panel
+    {
+        public string TimeText = "21:47";
+        public string DateText = "";
+        public string AlarmText = "";
+        public Color TextColor = Color.White;
+        public string FontName = Settings.DefaultFont;
+        public int BackgroundOpacity = 60;
+        public bool Hidden;
+
+        public PreviewPanel()
+        {
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            Rectangle area = ClientRectangle;
+            if (area.Width < 10 || area.Height < 10) return;
+
+            // Scenery: sky above, dashboard below, to judge the colour over light and dark.
+            using (var back = new LinearGradientBrush(area, Color.FromArgb(150, 185, 215), Color.FromArgb(30, 35, 45), 90f))
+                g.FillRectangle(back, area);
+
+            if (Hidden)
+            {
+                using (var font = new Font("Segoe UI", 9f))
+                using (var brush = new SolidBrush(Color.White))
+                using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString("L'heure est masquée dans le casque", font, brush, area, format);
+                return;
+            }
+
+            float unit = area.Height / 150f; // layout designed for a 150-pixel-high preview
+            float timeSize = 58f * unit, smallSize = 15f * unit;
+            using (Font timeFont = MakeFont(timeSize, FontStyle.Bold))
+            using (Font smallFont = MakeFont(smallSize, FontStyle.Regular))
+            using (var format = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center })
+            {
+                SizeF timeBox = g.MeasureString(TimeText, timeFont, 10000, format);
+                float width = timeBox.Width;
+                float height = timeSize * 1.05f;
+                if (DateText.Length > 0)
+                {
+                    width = Math.Max(width, g.MeasureString(DateText, smallFont, 10000, format).Width);
+                    height += smallSize * 1.5f;
+                }
+                if (AlarmText.Length > 0)
+                {
+                    width = Math.Max(width, g.MeasureString(AlarmText, smallFont, 10000, format).Width);
+                    height += smallSize * 1.5f;
+                }
+                width += 26f * unit;
+                height += 10f * unit;
+                var box = new RectangleF(area.Left + (area.Width - width) / 2f, area.Top + (area.Height - height) / 2f, width, height);
+
+                using (GraphicsPath path = RoundedRect(box, 8f * unit))
+                using (var shade = new SolidBrush(Color.FromArgb(BackgroundOpacity * 255 / 100, 11, 14, 18)))
+                    g.FillPath(shade, path);
+
+                using (var brush = new SolidBrush(TextColor))
+                {
+                    float y = box.Top + 2f * unit;
+                    g.DrawString(TimeText, timeFont, brush, new RectangleF(box.Left, y - timeSize * 0.12f, box.Width, timeSize * 1.4f), format);
+                    y += timeSize * 1.05f;
+                    if (DateText.Length > 0)
+                    {
+                        g.DrawString(DateText, smallFont, brush, new RectangleF(box.Left, y, box.Width, smallSize * 1.6f), format);
+                        y += smallSize * 1.5f;
+                    }
+                    if (AlarmText.Length > 0)
+                        g.DrawString(AlarmText, smallFont, brush, new RectangleF(box.Left, y, box.Width, smallSize * 1.6f), format);
+                }
+            }
+        }
+
+        private Font MakeFont(float pixels, FontStyle style)
+        {
+            try
+            {
+                return new Font(FontName, pixels, style, GraphicsUnit.Pixel);
+            }
+            catch (ArgumentException)
+            {
+                return new Font("Segoe UI", pixels, style, GraphicsUnit.Pixel); // family without this style
+            }
+        }
+
+        private static GraphicsPath RoundedRect(RectangleF r, float radius)
+        {
+            float d = Math.Min(radius * 2f, Math.Min(r.Width, r.Height));
+            var path = new GraphicsPath();
+            path.AddArc(r.Left, r.Top, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+}

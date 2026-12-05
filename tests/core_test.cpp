@@ -1,0 +1,319 @@
+// Unit tests of the portable logic. Runs on any platform.
+#include "../layer/core.h"
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+using namespace hourvr;
+
+static int g_failed = 0;
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);       \
+            g_failed++;                                                          \
+        }                                                                        \
+    } while (0)
+#define CHECK_EQ(a, b)                                                                              \
+    do {                                                                                            \
+        const auto va = (a);                                                                        \
+        const auto vb = (b);                                                                        \
+        if (!(va == vb)) {                                                                          \
+            std::printf("FAILED %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b);                   \
+            g_failed++;                                                                             \
+        }                                                                                           \
+    } while (0)
+#define CHECK_NEAR(a, b, eps) CHECK(std::fabs((a) - (b)) <= (eps))
+
+static int64_t at(int y, int mo, int d, int h, int mi, int s) { return toSeconds(WallTime{y, mo, d, h, mi, s}); }
+
+static void testIni() {
+    Ini ini;
+    ini.parse("\xEF\xBB\xBF; comment\r\n[General]\r\nvisible = 0\r\ninconnu=abc\r\n\r\n[position:AMS2AVX.exe]\r\nx_cm=12,5\r\n");
+    CHECK_EQ(ini.get("general", "visible"), std::string("0"));
+    CHECK_EQ(ini.get("GENERAL", "Visible"), std::string("0"));
+    CHECK_EQ(ini.get("general", "absent", "d"), std::string("d"));
+    CHECK(ini.has("position:ams2avx.exe", "x_cm"));
+    ini.set("general", "visible", "1");
+    ini.set("alarme", "heure", "07:05");
+    Ini again;
+    again.parse(ini.serialize());
+    CHECK_EQ(again.get("general", "visible"), std::string("1"));
+    CHECK_EQ(again.get("general", "inconnu"), std::string("abc")); // unknown keys survive
+    CHECK_EQ(again.get("alarme", "heure"), std::string("07:05"));
+    again.removeSection("position:ams2avx.exe");
+    CHECK(!again.has("position:ams2avx.exe", "x_cm"));
+}
+
+static void testHotkeys() {
+    Hotkey hk;
+    CHECK(parseHotkey("Ctrl+F12", hk));
+    CHECK(hk.ctrl && !hk.alt && !hk.shift && hk.vk == 0x7B);
+    CHECK_EQ(formatHotkey(hk), std::string("Ctrl+F12"));
+    CHECK(parseHotkey("ctrl + alt + h", hk));
+    CHECK(hk.ctrl && hk.alt && hk.vk == 'H');
+    CHECK_EQ(formatHotkey(hk), std::string("Ctrl+Alt+H"));
+    CHECK(parseHotkey("Shift+NumPad5", hk));
+    CHECK(hk.shift && hk.vk == 0x65);
+    CHECK(parseHotkey("Ctrl+D7", hk));
+    CHECK_EQ(hk.vk, static_cast<int>('7'));
+    CHECK_EQ(formatHotkey(hk), std::string("Ctrl+D7"));
+    CHECK(parseHotkey("Alt+VK220", hk));
+    CHECK_EQ(hk.vk, 220);
+    CHECK_EQ(formatHotkey(hk), std::string("Alt+VK220"));
+    CHECK(parseHotkey("PageDown", hk));
+    CHECK_EQ(hk.vk, 0x22);
+    CHECK(parseHotkey("", hk));
+    CHECK_EQ(hk.vk, 0);
+    CHECK(!parseHotkey("Ctrl+", hk));
+    CHECK(!parseHotkey("Ctrl+Bidule", hk));
+    CHECK(!parseHotkey("A+B", hk));
+
+    // Every formatted key parses back to itself.
+    for (int vk = 1; vk < 256; vk++) {
+        if (vk == 0x10 || vk == 0x11 || vk == 0x12) continue;
+        Hotkey a{true, false, true, vk}, b;
+        CHECK(parseHotkey(formatHotkey(a), b));
+        CHECK(a == b);
+    }
+
+    // Edge detection with exact modifiers.
+    Hotkey toggle;
+    parseHotkey("Ctrl+F12", toggle);
+    HotkeyTrigger trig;
+    bool ctrl = false, alt = false, f12 = false;
+    auto down = [&](int vk) { return vk == 0x11 ? ctrl : vk == 0x12 ? alt : vk == 0x7B ? f12 : false; };
+    CHECK(!trig.poll(toggle, down));
+    f12 = true;
+    CHECK(!trig.poll(toggle, down)); // F12 alone
+    ctrl = true;
+    CHECK(trig.poll(toggle, down)); // fires once
+    CHECK(!trig.poll(toggle, down)); // held
+    f12 = false;
+    CHECK(!trig.poll(toggle, down));
+    f12 = true;
+    alt = true;
+    CHECK(!trig.poll(toggle, down)); // Ctrl+Alt+F12 is another combination
+    alt = false;
+    CHECK(trig.poll(toggle, down));
+}
+
+static void testConfig() {
+    Config def;
+    CHECK_EQ(formatHotkey(def.keyToggle), std::string("Ctrl+F12"));
+    Ini ini;
+    ini.parse("[general]\nvisible=0\ntouche_afficher=Ctrl+Alt+H\ncouleur=#FFAA00\ntaille=150\nfond_opacite=250\n"
+              "[alarme]\nactive=1\nheure=06:45\nmessage=Pause\n"
+              "[position]\nx_cm=5\ny_cm=-20\ndistance_cm=60\n"
+              "[position:AMS2AVX.exe]\nx_cm=-12.5\nrotation_deg=15\n");
+    Config c;
+    c.load(ini);
+    CHECK(!c.visible);
+    CHECK_EQ(formatHotkey(c.keyToggle), std::string("Ctrl+Alt+H"));
+    CHECK_EQ(c.textColor, 0xFFAA00u);
+    CHECK_EQ(c.sizePercent, 150);
+    CHECK_EQ(c.bgOpacity, 100); // clamped
+    CHECK(c.alarmEnabled);
+    CHECK_EQ(c.alarmHour, 6);
+    CHECK_EQ(c.alarmMinute, 45);
+    CHECK_EQ(c.alarmMessage, std::string("Pause"));
+    CHECK_NEAR(c.defaultPos.distCm, 60.0, 1e-9);
+    const Position& p = c.positionFor("ams2avx.EXE");
+    CHECK_NEAR(p.xCm, -12.5, 1e-9);
+    CHECK_NEAR(p.yCm, -20.0, 1e-9); // falls back to the default position's value
+    CHECK_NEAR(p.yawDeg, 15.0, 1e-9);
+    CHECK(c.positionFor("autre.exe") == c.defaultPos);
+
+    // Round trip.
+    Ini out;
+    c.store(out);
+    Config c2;
+    Ini reparsed;
+    reparsed.parse(out.serialize());
+    c2.load(reparsed);
+    CHECK_EQ(c2.visible, c.visible);
+    CHECK(c2.keyToggle == c.keyToggle);
+    CHECK_EQ(c2.textColor, c.textColor);
+    CHECK_EQ(c2.alarmHour, c.alarmHour);
+    CHECK(c2.positionFor("ams2avx.exe") == c.positionFor("ams2avx.exe"));
+
+    // Garbage falls back to defaults.
+    Ini bad;
+    bad.parse("[general]\ntouche_afficher=???\ncouleur=rouge\ntaille=abc\n[alarme]\nheure=25:99\n");
+    Config c3;
+    c3.load(bad);
+    CHECK(c3.keyToggle == def.keyToggle);
+    CHECK_EQ(c3.textColor, def.textColor);
+    CHECK_EQ(c3.sizePercent, def.sizePercent);
+    CHECK_EQ(c3.alarmHour, def.alarmHour);
+}
+
+static void testTime() {
+    CHECK_EQ(toSeconds(WallTime{1970, 1, 1, 0, 0, 0}), static_cast<int64_t>(0));
+    const WallTime t{2026, 12, 5, 21, 47, 9};
+    const WallTime back = fromSeconds(toSeconds(t));
+    CHECK(back.year == 2026 && back.month == 12 && back.day == 5 && back.hour == 21 && back.minute == 47 && back.second == 9);
+    const WallTime next = fromSeconds(at(2028, 2, 28, 23, 59, 59) + 1); // leap year
+    CHECK(next.month == 2 && next.day == 29 && next.hour == 0);
+    WallTime parsed;
+    CHECK(parseWallTime("2026-12-05 21:47:00", parsed));
+    CHECK(parsed.day == 5 && parsed.hour == 21);
+    CHECK(!parseWallTime("demain", parsed));
+    CHECK_EQ(formatClock(t, true), std::string("21:47"));
+    CHECK_EQ(formatClock(t, false), std::string("9:47 PM"));
+    CHECK_EQ(formatClock(WallTime{2026, 1, 1, 0, 5, 0}, false), std::string("12:05 AM"));
+    CHECK_EQ(formatClock(WallTime{2026, 1, 1, 7, 5, 0}, true), std::string("07:05"));
+    CHECK_EQ(formatCountdown(43 * 60 + 12), std::string("43:12"));
+    CHECK_EQ(formatCountdown(3725), std::string("1:02:05"));
+    CHECK_EQ(formatCountdown(-5), std::string("00:00"));
+}
+
+static void testAlarm() {
+    // One-shot alarm at 22:30, configured at 21:47.
+    Alarm a;
+    int64_t now = at(2026, 12, 5, 21, 47, 0);
+    a.configure(true, 22, 30, false, 60, now);
+    CHECK(a.enabled());
+    CHECK_EQ(a.secondsRemaining(now), static_cast<int64_t>(43 * 60));
+    CHECK(a.tick(now) == Alarm::Event::None);
+    now = at(2026, 12, 5, 22, 29, 59);
+    CHECK(a.tick(now) == Alarm::Event::None);
+    CHECK_EQ(a.secondsRemaining(now), static_cast<int64_t>(1));
+    now = at(2026, 12, 5, 22, 30, 0);
+    CHECK(a.tick(now) == Alarm::Event::Started);
+    CHECK(a.ringing());
+    CHECK(!a.enabled());            // one-shot: no longer armed
+    CHECK(a.takeDisableRequest());  // caller must save "disabled"
+    CHECK(!a.takeDisableRequest()); // only once
+    // The saved configuration comes back as "disabled": the ring must go on.
+    a.configure(false, 22, 30, false, 60, now);
+    CHECK(a.ringing());
+    CHECK(a.tick(now + 30) == Alarm::Event::None);
+    CHECK(a.tick(now + 60) == Alarm::Event::Stopped); // rings for 60 s
+    CHECK(!a.ringing());
+    CHECK(a.tick(now + 86400) == Alarm::Event::None); // does not ring the next day
+
+    // Acknowledge stops the ring.
+    Alarm b;
+    now = at(2026, 12, 5, 10, 0, 0);
+    b.configure(true, 10, 1, false, 60, now);
+    CHECK(b.tick(now + 60) == Alarm::Event::Started);
+    b.acknowledge();
+    CHECK(!b.ringing());
+    CHECK(b.tick(now + 61) == Alarm::Event::Stopped);
+    CHECK(b.tick(now + 62) == Alarm::Event::None);
+
+    // Daily alarm: rings again the next day; a time already past today is for tomorrow.
+    Alarm c;
+    now = at(2026, 12, 5, 23, 0, 0);
+    c.configure(true, 22, 30, true, 10, now);
+    CHECK_EQ(c.secondsRemaining(now), static_cast<int64_t>(23 * 3600 + 30 * 60));
+    CHECK(c.tick(at(2026, 12, 6, 22, 29, 0)) == Alarm::Event::None);
+    CHECK(c.tick(at(2026, 12, 6, 22, 30, 1)) == Alarm::Event::Started);
+    CHECK(c.enabled());
+    CHECK(!c.takeDisableRequest());
+    CHECK(c.tick(at(2026, 12, 6, 22, 30, 11)) == Alarm::Event::Stopped);
+    CHECK_EQ(c.secondsRemaining(at(2026, 12, 6, 22, 31, 0)), static_cast<int64_t>(86400 - 60));
+    CHECK(c.tick(at(2026, 12, 7, 22, 30, 0)) == Alarm::Event::Started);
+
+    // Changing the time re-arms; an unchanged configuration does not move the target.
+    Alarm d;
+    now = at(2026, 12, 5, 12, 0, 0);
+    d.configure(true, 13, 0, false, 60, now);
+    d.configure(true, 13, 0, false, 60, now + 600);
+    CHECK_EQ(d.secondsRemaining(now + 600), static_cast<int64_t>(3000));
+    d.configure(true, 12, 30, false, 60, now + 600);
+    CHECK_EQ(d.secondsRemaining(now + 600), static_cast<int64_t>(1200));
+    d.configure(false, 12, 30, false, 60, now + 700);
+    CHECK(!d.enabled());
+    CHECK(d.tick(at(2026, 12, 5, 12, 30, 0)) == Alarm::Event::None);
+
+    // PC back from sleep long after the alarm: no late ring, the daily alarm stays armed.
+    Alarm e;
+    now = at(2026, 12, 5, 12, 0, 0);
+    e.configure(true, 12, 30, true, 60, now);
+    CHECK(e.tick(at(2026, 12, 5, 15, 0, 0)) == Alarm::Event::None);
+    CHECK(!e.ringing());
+    CHECK(e.tick(at(2026, 12, 6, 12, 30, 0)) == Alarm::Event::Started);
+}
+
+static void testTexts() {
+    CHECK_EQ(resolveLanguage("", "fr-CH"), std::string("fr"));
+    CHECK_EQ(resolveLanguage("", "it-IT"), std::string("it"));
+    CHECK_EQ(resolveLanguage("", "de-CH"), std::string("en"));
+    CHECK_EQ(resolveLanguage("IT", "fr-CH"), std::string("it"));
+    CHECK_EQ(alarmLine("fr", 22, 30, 43 * 60 + 12), std::string("Alarme 22:30   \xE2\x88\x92" "43:12"));
+    CHECK_EQ(bannerText("fr", 7, 5, ""), std::string("ALARME 07:05"));
+    CHECK_EQ(bannerText("it", 7, 5, " Pausa "), std::string("SVEGLIA 07:05 \xE2\x80\x93 Pausa"));
+}
+
+static void testPose() {
+    // Default-like position: straight ahead, below eye level, tilted up towards the eyes.
+    Position pos;
+    pos.xCm = 10;
+    pos.yCm = -30;
+    pos.distCm = 70;
+    pos.yawDeg = 0;
+    pos.pitchDeg = -23;
+    const Pose p = poseFromPosition(pos);
+    CHECK_NEAR(p.p.x, 0.10, 1e-9);
+    CHECK_NEAR(p.p.y, -0.30, 1e-9);
+    CHECK_NEAR(p.p.z, -0.70, 1e-9);
+    const Vec3 n = rotate(p.q, Vec3{0, 0, 1}); // visible side of the quad
+    CHECK(n.z > 0.9); // faces the user...
+    CHECK(n.y > 0.3); // ...and upwards, towards the eyes
+
+    // Yaw to the left turns the panel's back towards -X.
+    Position left;
+    left.yawDeg = 90;
+    left.pitchDeg = 0;
+    const Vec3 f = rotate(poseFromPosition(left).q, Vec3{0, 0, -1});
+    CHECK_NEAR(f.x, -1.0, 1e-9);
+    CHECK_NEAR(f.z, 0.0, 1e-9);
+
+    // Placing in front of the head: the panel lands on the gaze ray and faces the head.
+    Pose head;
+    head.p = {0.05, 0.10, 0.20};
+    const double yaw = 30 * 3.14159265358979323846 / 180, pitch = -20 * 3.14159265358979323846 / 180;
+    Position look;
+    look.yawDeg = 30;
+    look.pitchDeg = -20;
+    head.q = poseFromPosition(look).q;
+    const Position placed = positionFromHead(head, 80);
+    CHECK_NEAR(placed.yawDeg, 30.0, 0.05);
+    CHECK_NEAR(placed.pitchDeg, -20.0, 0.05);
+    const Vec3 gaze{-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
+    CHECK_NEAR(placed.xCm, (0.05 + gaze.x * 0.8) * 100, 0.06);
+    CHECK_NEAR(placed.yCm, (0.10 + gaze.y * 0.8) * 100, 0.06);
+    CHECK_NEAR(placed.distCm, -(0.20 + gaze.z * 0.8) * 100, 0.06);
+    const Pose panel = poseFromPosition(placed);
+    const Vec3 normal = rotate(panel.q, Vec3{0, 0, 1});
+    CHECK_NEAR(normal.x, -gaze.x, 0.01);
+    CHECK_NEAR(normal.y, -gaze.y, 0.01);
+    CHECK_NEAR(normal.z, -gaze.z, 0.01);
+}
+
+static void testSrgb() {
+    CHECK_NEAR(srgbToLinear(0.0), 0.0, 1e-12);
+    CHECK_NEAR(srgbToLinear(1.0), 1.0, 1e-12);
+    CHECK_NEAR(linearToSrgb(srgbToLinear(0.5)), 0.5, 1e-9);
+    CHECK_NEAR(linearToSrgb(0.5), 0.7354, 1e-3);
+}
+
+int main() {
+    testIni();
+    testHotkeys();
+    testConfig();
+    testTime();
+    testAlarm();
+    testTexts();
+    testPose();
+    testSrgb();
+    if (g_failed) {
+        std::printf("%d check(s) failed\n", g_failed);
+        return 1;
+    }
+    std::printf("core tests: all passed\n");
+    return 0;
+}

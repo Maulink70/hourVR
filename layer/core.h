@@ -1,0 +1,191 @@
+// hourVR - portable logic (no Windows or OpenXR dependency), unit-tested on any platform.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace hourvr {
+
+// ---------------------------------------------------------------------------------------------
+// INI file (UTF-8, "key=value", "[section]"), order and unknown keys are preserved.
+// ---------------------------------------------------------------------------------------------
+class Ini {
+  public:
+    void parse(const std::string& text);
+    std::string serialize() const;
+
+    bool has(const std::string& section, const std::string& key) const;
+    std::string get(const std::string& section, const std::string& key, const std::string& def = "") const;
+    void set(const std::string& section, const std::string& key, const std::string& value);
+    void removeSection(const std::string& section);
+    std::vector<std::string> sections() const;
+
+  private:
+    struct Section {
+        std::string name;
+        std::vector<std::pair<std::string, std::string>> entries;
+    };
+    std::vector<Section> m_sections;
+    const Section* find(const std::string& name) const;
+    Section* find(const std::string& name);
+};
+
+// ---------------------------------------------------------------------------------------------
+// Hotkeys ("Ctrl+F12", "Ctrl+Alt+H", "Shift+VK123"...). Key names follow the .NET Keys enum.
+// ---------------------------------------------------------------------------------------------
+struct Hotkey {
+    bool ctrl = false;
+    bool alt = false;
+    bool shift = false;
+    int vk = 0; // Windows virtual-key code, 0 = none
+
+    bool operator==(const Hotkey& o) const { return ctrl == o.ctrl && alt == o.alt && shift == o.shift && vk == o.vk; }
+};
+bool parseHotkey(const std::string& text, Hotkey& out);
+std::string formatHotkey(const Hotkey& hk);
+
+// Edge detector: fires once when the full combination goes down.
+class HotkeyTrigger {
+  public:
+    // isDown(vk) reports the live state of a virtual key.
+    template <typename F> bool poll(const Hotkey& hk, F&& isDown) {
+        bool down = false;
+        if (hk.vk != 0) {
+            const bool ctrl = isDown(0x11), alt = isDown(0x12), shift = isDown(0x10);
+            down = isDown(hk.vk) && ctrl == hk.ctrl && alt == hk.alt && shift == hk.shift;
+        }
+        const bool fired = down && !m_wasDown;
+        m_wasDown = down;
+        return fired;
+    }
+
+  private:
+    bool m_wasDown = false;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------------------------
+struct Position {
+    double xCm = 0.0;      // right (+) / left (-) of the seat centre
+    double yCm = -30.0;    // above (+) / below (-) eye level
+    double distCm = 70.0;  // in front of the seat
+    double yawDeg = 0.0;   // turned to the left (+) / right (-)
+    double pitchDeg = -23.0; // tilted up (+) / down (-)
+
+    bool operator==(const Position& o) const {
+        return xCm == o.xCm && yCm == o.yCm && distCm == o.distCm && yawDeg == o.yawDeg && pitchDeg == o.pitchDeg;
+    }
+};
+
+struct Config {
+    bool visible = true;
+    Hotkey keyToggle{true, false, false, 0x7B}; // Ctrl+F12
+    Hotkey keyPlace{true, false, false, 0x7A};  // Ctrl+F11
+    bool format24h = true;
+    bool showDate = true;
+    uint32_t textColor = 0xFFFFFF; // 0xRRGGBB
+    int sizePercent = 80;          // character size
+    int bgOpacity = 60;            // background opacity, percent
+    std::string font = "Segoe UI"; // font family
+    std::string language;          // "", "fr", "it", "en"
+
+    bool alarmEnabled = false;
+    int alarmHour = 22;
+    int alarmMinute = 30;
+    bool alarmRepeat = false; // ring every day instead of once
+    bool alarmSound = true;
+    int alarmRingSeconds = 60;
+    std::string alarmMessage;
+
+    Position defaultPos;
+    std::map<std::string, Position> gamePos; // key: lower-case exe name
+
+    const Position& positionFor(const std::string& game) const;
+
+    void load(const Ini& ini);
+    void store(Ini& ini) const; // writes every known key (unknown keys are left alone)
+};
+
+std::string positionSection(const std::string& game); // "" -> "position"
+void storePosition(Ini& ini, const std::string& game, const Position& p);
+std::string toLower(std::string s);
+
+// ---------------------------------------------------------------------------------------------
+// Time and alarm
+// ---------------------------------------------------------------------------------------------
+struct WallTime {
+    int year = 2000, month = 1, day = 1, hour = 0, minute = 0, second = 0;
+};
+int64_t toSeconds(const WallTime& t); // naive local seconds since 1970-01-01
+WallTime fromSeconds(int64_t s);
+bool parseWallTime(const std::string& text, WallTime& out); // "YYYY-MM-DD HH:MM:SS"
+
+std::string formatClock(const WallTime& t, bool format24h);
+std::string formatCountdown(int64_t seconds); // "43:12" or "1:02:05"
+
+class Alarm {
+  public:
+    enum class Event { None, Started, Stopped };
+
+    // Call whenever the configuration may have changed.
+    void configure(bool enabled, int hour, int minute, bool repeat, int ringSeconds, int64_t now);
+    Event tick(int64_t now);
+    void acknowledge(); // stops the ringing
+
+    bool enabled() const { return m_enabled; }
+    bool ringing() const { return m_ringing; }
+    int64_t secondsRemaining(int64_t now) const; // until the next ring
+    int hour() const { return m_hour; }
+    int minute() const { return m_minute; }
+    // True once after a non-repeating alarm fired: the caller should save "alarm disabled".
+    bool takeDisableRequest();
+
+  private:
+    bool m_enabled = false;
+    int m_hour = 0, m_minute = 0;
+    bool m_repeat = false;
+    int m_ringSeconds = 60;
+    int64_t m_nextAt = 0;
+    bool m_ringing = false;
+    int64_t m_ringStart = 0;
+    bool m_disableRequest = false;
+    bool m_pendingStop = false;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Texts
+// ---------------------------------------------------------------------------------------------
+std::string resolveLanguage(const std::string& configured, const std::string& systemLocale);
+std::string alarmLabel(const std::string& lang);     // "Alarme"
+std::string alarmLine(const std::string& lang, int hour, int minute, int64_t secondsRemaining);
+std::string bannerText(const std::string& lang, int hour, int minute, const std::string& message);
+
+// ---------------------------------------------------------------------------------------------
+// Pose math (OpenXR conventions: right-handed, +Y up, -Z forward)
+// ---------------------------------------------------------------------------------------------
+struct Vec3 {
+    double x = 0, y = 0, z = 0;
+};
+struct Quat {
+    double x = 0, y = 0, z = 0, w = 1;
+};
+struct Pose {
+    Quat q;
+    Vec3 p;
+};
+Vec3 rotate(const Quat& q, const Vec3& v);
+Pose poseFromPosition(const Position& pos);
+// Panel placed "distCm" in front of the head, facing it.
+Position positionFromHead(const Pose& head, double distCm);
+
+// ---------------------------------------------------------------------------------------------
+// sRGB helpers
+// ---------------------------------------------------------------------------------------------
+double srgbToLinear(double c);
+double linearToSrgb(double c);
+
+} // namespace hourvr

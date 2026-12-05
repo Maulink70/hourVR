@@ -1,0 +1,628 @@
+#include "core.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+
+namespace hourvr {
+
+namespace {
+
+const double kPi = 3.14159265358979323846;
+
+std::string trim(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+    return s.substr(a, b - a);
+}
+
+bool parseInt(const std::string& s, int& out) {
+    const std::string t = trim(s);
+    if (t.empty()) return false;
+    char* end = nullptr;
+    const long v = std::strtol(t.c_str(), &end, 10);
+    if (end == t.c_str() || *end != '\0') return false;
+    out = static_cast<int>(v);
+    return true;
+}
+
+bool parseDouble(const std::string& s, double& out) {
+    std::string t = trim(s);
+    std::replace(t.begin(), t.end(), ',', '.');
+    if (t.empty()) return false;
+    char* end = nullptr;
+    const double v = std::strtod(t.c_str(), &end);
+    if (end == t.c_str() || *end != '\0' || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+int clampInt(int v, int lo, int hi) { return std::max(lo, std::min(hi, v)); }
+double clampD(double v, double lo, double hi) { return std::max(lo, std::min(hi, v)); }
+
+std::string fmtDouble(double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.1f", v);
+    return buf;
+}
+
+struct KeyName {
+    const char* name;
+    int vk;
+};
+const KeyName kKeyNames[] = {
+    {"Back", 0x08},     {"Tab", 0x09},      {"Enter", 0x0D},    {"Return", 0x0D},   {"Pause", 0x13},
+    {"Escape", 0x1B},   {"Space", 0x20},    {"PageUp", 0x21},   {"Prior", 0x21},    {"PageDown", 0x22},
+    {"Next", 0x22},     {"End", 0x23},      {"Home", 0x24},     {"Left", 0x25},     {"Up", 0x26},
+    {"Right", 0x27},    {"Down", 0x28},     {"PrintScreen", 0x2C}, {"Insert", 0x2D}, {"Delete", 0x2E},
+    {"Multiply", 0x6A}, {"Add", 0x6B},      {"Subtract", 0x6D}, {"Decimal", 0x6E},  {"Divide", 0x6F},
+    {"Scroll", 0x91},
+};
+
+} // namespace
+
+std::string toLower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ini
+// ---------------------------------------------------------------------------------------------
+void Ini::parse(const std::string& text) {
+    m_sections.clear();
+    std::string src = text;
+    if (src.size() >= 3 && static_cast<unsigned char>(src[0]) == 0xEF && static_cast<unsigned char>(src[1]) == 0xBB &&
+        static_cast<unsigned char>(src[2]) == 0xBF) {
+        src.erase(0, 3);
+    }
+    std::istringstream in(src);
+    std::string line;
+    std::string current;
+    while (std::getline(in, line)) {
+        const std::string t = trim(line);
+        if (t.empty() || t[0] == ';' || t[0] == '#') continue;
+        if (t.front() == '[' && t.back() == ']') {
+            current = toLower(trim(t.substr(1, t.size() - 2)));
+            if (!find(current)) m_sections.push_back({current, {}});
+            continue;
+        }
+        const size_t eq = t.find('=');
+        if (eq == std::string::npos) continue;
+        set(current, trim(t.substr(0, eq)), trim(t.substr(eq + 1)));
+    }
+}
+
+std::string Ini::serialize() const {
+    std::string out;
+    for (const auto& s : m_sections) {
+        if (!out.empty()) out += "\r\n";
+        if (!s.name.empty()) out += "[" + s.name + "]\r\n";
+        for (const auto& e : s.entries) out += e.first + "=" + e.second + "\r\n";
+    }
+    return out;
+}
+
+const Ini::Section* Ini::find(const std::string& name) const {
+    const std::string n = toLower(name);
+    for (const auto& s : m_sections)
+        if (s.name == n) return &s;
+    return nullptr;
+}
+
+Ini::Section* Ini::find(const std::string& name) {
+    return const_cast<Section*>(static_cast<const Ini*>(this)->find(name));
+}
+
+bool Ini::has(const std::string& section, const std::string& key) const {
+    const Section* s = find(section);
+    if (!s) return false;
+    const std::string k = toLower(key);
+    for (const auto& e : s->entries)
+        if (toLower(e.first) == k) return true;
+    return false;
+}
+
+std::string Ini::get(const std::string& section, const std::string& key, const std::string& def) const {
+    const Section* s = find(section);
+    if (!s) return def;
+    const std::string k = toLower(key);
+    for (const auto& e : s->entries)
+        if (toLower(e.first) == k) return e.second;
+    return def;
+}
+
+void Ini::set(const std::string& section, const std::string& key, const std::string& value) {
+    Section* s = find(section);
+    if (!s) {
+        m_sections.push_back({toLower(section), {}});
+        s = &m_sections.back();
+    }
+    const std::string k = toLower(key);
+    for (auto& e : s->entries) {
+        if (toLower(e.first) == k) {
+            e.second = value;
+            return;
+        }
+    }
+    s->entries.emplace_back(key, value);
+}
+
+void Ini::removeSection(const std::string& section) {
+    const std::string n = toLower(section);
+    m_sections.erase(std::remove_if(m_sections.begin(), m_sections.end(), [&](const Section& s) { return s.name == n; }),
+                     m_sections.end());
+}
+
+std::vector<std::string> Ini::sections() const {
+    std::vector<std::string> out;
+    for (const auto& s : m_sections) out.push_back(s.name);
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hotkeys
+// ---------------------------------------------------------------------------------------------
+bool parseHotkey(const std::string& text, Hotkey& out) {
+    Hotkey hk;
+    std::string rest = trim(text);
+    if (rest.empty()) {
+        out = hk; // no key
+        return true;
+    }
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        const size_t plus = rest.find('+', start);
+        if (plus == std::string::npos) {
+            parts.push_back(trim(rest.substr(start)));
+            break;
+        }
+        parts.push_back(trim(rest.substr(start, plus - start)));
+        start = plus + 1;
+    }
+    for (const auto& raw : parts) {
+        const std::string p = toLower(raw);
+        if (p.empty()) return false;
+        if (p == "ctrl" || p == "control") {
+            hk.ctrl = true;
+        } else if (p == "alt") {
+            hk.alt = true;
+        } else if (p == "shift" || p == "maj") {
+            hk.shift = true;
+        } else {
+            if (hk.vk != 0) return false; // two main keys
+            int vk = 0;
+            if (p.size() == 1 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= '0' && p[0] <= '9'))) {
+                vk = std::toupper(static_cast<unsigned char>(p[0]));
+            } else if (p.size() == 2 && p[0] == 'd' && p[1] >= '0' && p[1] <= '9') {
+                vk = p[1]; // .NET names the digit keys D0..D9
+            } else if (p.size() >= 2 && p[0] == 'f' && parseInt(p.substr(1), vk) && vk >= 1 && vk <= 24) {
+                vk = 0x70 + vk - 1;
+            } else if (p.size() == 7 && p.compare(0, 6, "numpad") == 0 && p[6] >= '0' && p[6] <= '9') {
+                vk = 0x60 + (p[6] - '0');
+            } else if (p.size() > 2 && p.compare(0, 2, "vk") == 0 && parseInt(p.substr(2), vk) && vk > 0 && vk < 256) {
+                // explicit virtual-key code
+            } else {
+                vk = 0;
+                for (const auto& k : kKeyNames) {
+                    if (toLower(k.name) == p) {
+                        vk = k.vk;
+                        break;
+                    }
+                }
+                if (vk == 0) return false;
+            }
+            hk.vk = vk;
+        }
+    }
+    if (hk.vk == 0) return false;
+    out = hk;
+    return true;
+}
+
+std::string formatHotkey(const Hotkey& hk) {
+    if (hk.vk == 0) return "";
+    std::string s;
+    if (hk.ctrl) s += "Ctrl+";
+    if (hk.alt) s += "Alt+";
+    if (hk.shift) s += "Shift+";
+    if ((hk.vk >= 'A' && hk.vk <= 'Z')) {
+        s += static_cast<char>(hk.vk);
+    } else if (hk.vk >= '0' && hk.vk <= '9') {
+        s += "D";
+        s += static_cast<char>(hk.vk);
+    } else if (hk.vk >= 0x70 && hk.vk <= 0x87) {
+        s += "F" + std::to_string(hk.vk - 0x70 + 1);
+    } else if (hk.vk >= 0x60 && hk.vk <= 0x69) {
+        s += "NumPad" + std::to_string(hk.vk - 0x60);
+    } else {
+        const char* name = nullptr;
+        for (const auto& k : kKeyNames) {
+            if (k.vk == hk.vk) {
+                name = k.name;
+                break;
+            }
+        }
+        s += name ? std::string(name) : "VK" + std::to_string(hk.vk);
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+bool getBool(const Ini& ini, const char* sec, const char* key, bool def) {
+    int v;
+    return parseInt(ini.get(sec, key), v) ? v != 0 : def;
+}
+int getInt(const Ini& ini, const char* sec, const char* key, int def, int lo, int hi) {
+    int v;
+    return parseInt(ini.get(sec, key), v) ? clampInt(v, lo, hi) : def;
+}
+double getDouble(const Ini& ini, const std::string& sec, const char* key, double def, double lo, double hi) {
+    double v;
+    return parseDouble(ini.get(sec, key), v) ? clampD(v, lo, hi) : def;
+}
+
+Position loadPosition(const Ini& ini, const std::string& sec, const Position& def) {
+    Position p;
+    p.xCm = getDouble(ini, sec, "x_cm", def.xCm, -500, 500);
+    p.yCm = getDouble(ini, sec, "y_cm", def.yCm, -500, 500);
+    p.distCm = getDouble(ini, sec, "distance_cm", def.distCm, -500, 500);
+    p.yawDeg = getDouble(ini, sec, "rotation_deg", def.yawDeg, -180, 180);
+    p.pitchDeg = getDouble(ini, sec, "inclinaison_deg", def.pitchDeg, -90, 90);
+    return p;
+}
+
+bool parseColor(const std::string& text, uint32_t& out) {
+    std::string t = trim(text);
+    if (!t.empty() && t[0] == '#') t.erase(0, 1);
+    if (t.size() != 6) return false;
+    char* end = nullptr;
+    const unsigned long v = std::strtoul(t.c_str(), &end, 16);
+    if (*end != '\0') return false;
+    out = static_cast<uint32_t>(v);
+    return true;
+}
+
+bool parseHourMinute(const std::string& text, int& h, int& m) {
+    const std::string t = trim(text);
+    const size_t colon = t.find(':');
+    if (colon == std::string::npos) return false;
+    int hh, mm;
+    if (!parseInt(t.substr(0, colon), hh) || !parseInt(t.substr(colon + 1), mm)) return false;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return false;
+    h = hh;
+    m = mm;
+    return true;
+}
+
+} // namespace
+
+std::string positionSection(const std::string& game) {
+    return game.empty() ? "position" : "position:" + toLower(game);
+}
+
+void storePosition(Ini& ini, const std::string& game, const Position& p) {
+    const std::string sec = positionSection(game);
+    ini.set(sec, "x_cm", fmtDouble(p.xCm));
+    ini.set(sec, "y_cm", fmtDouble(p.yCm));
+    ini.set(sec, "distance_cm", fmtDouble(p.distCm));
+    ini.set(sec, "rotation_deg", fmtDouble(p.yawDeg));
+    ini.set(sec, "inclinaison_deg", fmtDouble(p.pitchDeg));
+}
+
+const Position& Config::positionFor(const std::string& game) const {
+    const auto it = gamePos.find(toLower(game));
+    return it != gamePos.end() ? it->second : defaultPos;
+}
+
+void Config::load(const Ini& ini) {
+    const Config def;
+    const char* g = "general";
+    visible = getBool(ini, g, "visible", def.visible);
+    if (!parseHotkey(ini.get(g, "touche_afficher", formatHotkey(def.keyToggle)), keyToggle)) keyToggle = def.keyToggle;
+    if (!parseHotkey(ini.get(g, "touche_placer", formatHotkey(def.keyPlace)), keyPlace)) keyPlace = def.keyPlace;
+    format24h = getBool(ini, g, "format_24h", def.format24h);
+    showDate = getBool(ini, g, "afficher_date", def.showDate);
+    if (!parseColor(ini.get(g, "couleur"), textColor)) textColor = def.textColor;
+    sizePercent = getInt(ini, g, "taille", def.sizePercent, 20, 400);
+    bgOpacity = getInt(ini, g, "fond_opacite", def.bgOpacity, 0, 100);
+    font = trim(ini.get(g, "police", def.font));
+    if (font.empty()) font = def.font;
+    language = toLower(trim(ini.get(g, "langue")));
+
+    const char* a = "alarme";
+    alarmEnabled = getBool(ini, a, "active", def.alarmEnabled);
+    if (!parseHourMinute(ini.get(a, "heure"), alarmHour, alarmMinute)) {
+        alarmHour = def.alarmHour;
+        alarmMinute = def.alarmMinute;
+    }
+    alarmRepeat = getBool(ini, a, "repeter", def.alarmRepeat);
+    alarmSound = getBool(ini, a, "son", def.alarmSound);
+    alarmRingSeconds = getInt(ini, a, "duree_s", def.alarmRingSeconds, 5, 3600);
+    alarmMessage = ini.get(a, "message");
+
+    defaultPos = loadPosition(ini, "position", def.defaultPos);
+    gamePos.clear();
+    for (const auto& sec : ini.sections()) {
+        if (sec.compare(0, 9, "position:") == 0 && sec.size() > 9) {
+            gamePos[sec.substr(9)] = loadPosition(ini, sec, defaultPos);
+        }
+    }
+}
+
+void Config::store(Ini& ini) const {
+    const char* g = "general";
+    ini.set(g, "visible", visible ? "1" : "0");
+    ini.set(g, "touche_afficher", formatHotkey(keyToggle));
+    ini.set(g, "touche_placer", formatHotkey(keyPlace));
+    ini.set(g, "format_24h", format24h ? "1" : "0");
+    ini.set(g, "afficher_date", showDate ? "1" : "0");
+    char color[16];
+    std::snprintf(color, sizeof(color), "#%06X", static_cast<unsigned>(textColor & 0xFFFFFF));
+    ini.set(g, "couleur", color);
+    ini.set(g, "taille", std::to_string(sizePercent));
+    ini.set(g, "fond_opacite", std::to_string(bgOpacity));
+    ini.set(g, "police", font);
+    ini.set(g, "langue", language);
+
+    const char* a = "alarme";
+    ini.set(a, "active", alarmEnabled ? "1" : "0");
+    char hm[16];
+    std::snprintf(hm, sizeof(hm), "%02d:%02d", alarmHour, alarmMinute);
+    ini.set(a, "heure", hm);
+    ini.set(a, "repeter", alarmRepeat ? "1" : "0");
+    ini.set(a, "son", alarmSound ? "1" : "0");
+    ini.set(a, "duree_s", std::to_string(alarmRingSeconds));
+    ini.set(a, "message", alarmMessage);
+
+    storePosition(ini, "", defaultPos);
+    for (const auto& kv : gamePos) storePosition(ini, kv.first, kv.second);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Time
+// ---------------------------------------------------------------------------------------------
+namespace {
+// Howard Hinnant's civil-date algorithms.
+int64_t daysFromCivil(int y, int m, int d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = static_cast<unsigned>(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+void civilFromDays(int64_t z, int& y, int& m, int& d) {
+    z += 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t yy = static_cast<int64_t>(yoe) + era * 400;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    d = static_cast<int>(doy - (153 * mp + 2) / 5 + 1);
+    m = static_cast<int>(mp < 10 ? mp + 3 : mp - 9);
+    y = static_cast<int>(yy + (m <= 2));
+}
+} // namespace
+
+int64_t toSeconds(const WallTime& t) {
+    return daysFromCivil(t.year, t.month, t.day) * 86400 + t.hour * 3600 + t.minute * 60 + t.second;
+}
+
+WallTime fromSeconds(int64_t s) {
+    int64_t days = s / 86400;
+    int64_t rem = s % 86400;
+    if (rem < 0) {
+        rem += 86400;
+        days -= 1;
+    }
+    WallTime t;
+    civilFromDays(days, t.year, t.month, t.day);
+    t.hour = static_cast<int>(rem / 3600);
+    t.minute = static_cast<int>((rem % 3600) / 60);
+    t.second = static_cast<int>(rem % 60);
+    return t;
+}
+
+bool parseWallTime(const std::string& text, WallTime& out) {
+    WallTime t;
+    if (std::sscanf(text.c_str(), "%d-%d-%d %d:%d:%d", &t.year, &t.month, &t.day, &t.hour, &t.minute, &t.second) != 6)
+        return false;
+    if (t.month < 1 || t.month > 12 || t.day < 1 || t.day > 31 || t.hour < 0 || t.hour > 23 || t.minute < 0 ||
+        t.minute > 59 || t.second < 0 || t.second > 59)
+        return false;
+    out = t;
+    return true;
+}
+
+std::string formatClock(const WallTime& t, bool format24h) {
+    char buf[32];
+    if (format24h) {
+        std::snprintf(buf, sizeof(buf), "%02d:%02d", t.hour, t.minute);
+    } else {
+        int h = t.hour % 12;
+        if (h == 0) h = 12;
+        std::snprintf(buf, sizeof(buf), "%d:%02d %s", h, t.minute, t.hour < 12 ? "AM" : "PM");
+    }
+    return buf;
+}
+
+std::string formatCountdown(int64_t seconds) {
+    if (seconds < 0) seconds = 0;
+    char buf[32];
+    const int64_t h = seconds / 3600, m = (seconds % 3600) / 60, s = seconds % 60;
+    if (h > 0)
+        std::snprintf(buf, sizeof(buf), "%d:%02d:%02d", static_cast<int>(h), static_cast<int>(m), static_cast<int>(s));
+    else
+        std::snprintf(buf, sizeof(buf), "%02d:%02d", static_cast<int>(m), static_cast<int>(s));
+    return buf;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Alarm
+// ---------------------------------------------------------------------------------------------
+void Alarm::configure(bool enabled, int hour, int minute, bool repeat, int ringSeconds, int64_t now) {
+    // A ring in progress is never touched here: it ends with acknowledge() or after ringSeconds.
+    const bool timeChanged = hour != m_hour || minute != m_minute;
+    const bool wasEnabled = m_enabled;
+    m_repeat = repeat;
+    m_ringSeconds = ringSeconds;
+    m_hour = hour;
+    m_minute = minute;
+    m_enabled = enabled;
+    if (enabled && (!wasEnabled || timeChanged)) {
+        WallTime t = fromSeconds(now);
+        t.hour = hour;
+        t.minute = minute;
+        t.second = 0;
+        m_nextAt = toSeconds(t);
+        if (m_nextAt <= now) m_nextAt += 86400;
+    }
+}
+
+Alarm::Event Alarm::tick(int64_t now) {
+    if (m_pendingStop) {
+        m_pendingStop = false;
+        return Event::Stopped;
+    }
+    if (m_ringing) {
+        if (now - m_ringStart >= m_ringSeconds || now < m_ringStart) {
+            m_ringing = false;
+            return Event::Stopped;
+        }
+        return Event::None;
+    }
+    if (!m_enabled) return Event::None;
+    if (now >= m_nextAt) {
+        // A clock that jumped far past the alarm (PC woke up from sleep) does not ring late.
+        const bool late = now - m_nextAt > 120;
+        while (m_nextAt <= now) m_nextAt += 86400;
+        if (late) return Event::None;
+        m_ringing = true;
+        m_ringStart = now;
+        if (!m_repeat) {
+            m_enabled = false;
+            m_disableRequest = true;
+        }
+        return Event::Started;
+    }
+    return Event::None;
+}
+
+void Alarm::acknowledge() {
+    if (m_ringing) {
+        m_ringing = false;
+        m_pendingStop = true;
+    }
+}
+
+int64_t Alarm::secondsRemaining(int64_t now) const { return m_enabled ? std::max<int64_t>(0, m_nextAt - now) : 0; }
+
+bool Alarm::takeDisableRequest() {
+    const bool r = m_disableRequest;
+    m_disableRequest = false;
+    return r;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Texts
+// ---------------------------------------------------------------------------------------------
+std::string resolveLanguage(const std::string& configured, const std::string& systemLocale) {
+    const std::string c = toLower(configured);
+    if (c == "fr" || c == "it" || c == "en") return c;
+    const std::string s = toLower(systemLocale).substr(0, 2);
+    if (s == "fr" || s == "it") return s;
+    return "en";
+}
+
+std::string alarmLabel(const std::string& lang) {
+    if (lang == "fr") return "Alarme";
+    if (lang == "it") return "Sveglia";
+    return "Alarm";
+}
+
+std::string alarmLine(const std::string& lang, int hour, int minute, int64_t secondsRemaining) {
+    char hm[16];
+    std::snprintf(hm, sizeof(hm), "%02d:%02d", hour, minute);
+    // U+2212 MINUS SIGN in front of the countdown
+    return alarmLabel(lang) + " " + hm + "   \xE2\x88\x92" + formatCountdown(secondsRemaining);
+}
+
+std::string bannerText(const std::string& lang, int hour, int minute, const std::string& message) {
+    char hm[16];
+    std::snprintf(hm, sizeof(hm), "%02d:%02d", hour, minute);
+    std::string label = alarmLabel(lang);
+    for (auto& c : label) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    std::string s = label + " " + hm;
+    const std::string m = trim(message);
+    if (!m.empty()) s += " \xE2\x80\x93 " + m; // en dash
+    return s;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pose math
+// ---------------------------------------------------------------------------------------------
+namespace {
+Quat mul(const Quat& a, const Quat& b) {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+} // namespace
+
+Vec3 rotate(const Quat& q, const Vec3& v) {
+    // v' = v + 2w(u x v) + 2(u x (u x v)), u = (x,y,z)
+    const Vec3 u{q.x, q.y, q.z};
+    const Vec3 c1{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+    const Vec3 c2{u.y * c1.z - u.z * c1.y, u.z * c1.x - u.x * c1.z, u.x * c1.y - u.y * c1.x};
+    return {v.x + 2 * (q.w * c1.x + c2.x), v.y + 2 * (q.w * c1.y + c2.y), v.z + 2 * (q.w * c1.z + c2.z)};
+}
+
+Pose poseFromPosition(const Position& pos) {
+    const double yaw = pos.yawDeg * kPi / 180.0, pitch = pos.pitchDeg * kPi / 180.0;
+    const Quat qYaw{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
+    const Quat qPitch{std::sin(pitch / 2), 0, 0, std::cos(pitch / 2)};
+    Pose p;
+    p.q = mul(qYaw, qPitch);
+    p.p = {pos.xCm / 100.0, pos.yCm / 100.0, -pos.distCm / 100.0};
+    return p;
+}
+
+Position positionFromHead(const Pose& head, double distCm) {
+    const Vec3 f = rotate(head.q, Vec3{0, 0, -1}); // gaze direction
+    const double d = distCm / 100.0;
+    const Vec3 p{head.p.x + f.x * d, head.p.y + f.y * d, head.p.z + f.z * d};
+    Position out;
+    out.xCm = p.x * 100.0;
+    out.yCm = p.y * 100.0;
+    out.distCm = -p.z * 100.0;
+    out.yawDeg = std::atan2(-f.x, -f.z) * 180.0 / kPi;
+    out.pitchDeg = std::asin(clampD(f.y, -1.0, 1.0)) * 180.0 / kPi;
+    auto round1 = [](double v) { return std::round(v * 10.0) / 10.0; };
+    out.xCm = round1(out.xCm);
+    out.yCm = round1(out.yCm);
+    out.distCm = round1(out.distCm);
+    out.yawDeg = round1(out.yawDeg);
+    out.pitchDeg = round1(out.pitchDeg);
+    return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// sRGB
+// ---------------------------------------------------------------------------------------------
+double srgbToLinear(double c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); }
+double linearToSrgb(double c) {
+    c = clampD(c, 0.0, 1.0);
+    return c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+}
+
+} // namespace hourvr

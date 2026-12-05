@@ -1,0 +1,874 @@
+// End-to-end test of the layer DLL against a fake OpenXR runtime (Windows only).
+//
+// The test plays both the game and the runtime: it loads the layer exactly like the OpenXR
+// loader does, creates a session on a software Direct3D 11 / 12 device, submits frames, and
+// checks what the layer adds to them. The textures the layer fills are saved as PNG files so
+// the result can be looked at.
+//
+// Usage: mock_runtime_test <path to the layer DLL> <output directory>
+
+#include "../layer/core.h"
+#include "../layer/platform.h"
+
+#define XR_USE_PLATFORM_WIN32
+#define XR_USE_GRAPHICS_API_D3D11
+#define XR_USE_GRAPHICS_API_D3D12
+#include <windows.h>
+
+#include <d3d11.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+
+#include <openxr/openxr.h>
+#include <openxr/openxr_loader_negotiation.h>
+#include <openxr/openxr_platform.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+using hourvr::ComPtr;
+
+// ---------------------------------------------------------------------------------------------
+// Checks
+// ---------------------------------------------------------------------------------------------
+static int g_failed = 0;
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::printf("  FAILED line %d: %s\n", __LINE__, #cond);            \
+            g_failed++;                                                          \
+        }                                                                        \
+    } while (0)
+#define REQUIRE(cond)                                                            \
+    do {                                                                         \
+        if (!(cond)) {                                                           \
+            std::printf("  FAILED line %d: %s (stopping this scenario)\n", __LINE__, #cond); \
+            g_failed++;                                                          \
+            return;                                                              \
+        }                                                                        \
+    } while (0)
+
+// ---------------------------------------------------------------------------------------------
+// PNG output (no compression, no dependency)
+// ---------------------------------------------------------------------------------------------
+static uint32_t crc32(const uint8_t* data, size_t len, uint32_t crc = 0) {
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = true;
+    }
+    crc = ~crc;
+    for (size_t i = 0; i < len; i++) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
+
+static void pngChunk(FILE* f, const char* type, const std::vector<uint8_t>& data) {
+    const uint32_t len = static_cast<uint32_t>(data.size());
+    const uint8_t lenBytes[4] = {uint8_t(len >> 24), uint8_t(len >> 16), uint8_t(len >> 8), uint8_t(len)};
+    std::fwrite(lenBytes, 1, 4, f);
+    std::vector<uint8_t> body(type, type + 4);
+    body.insert(body.end(), data.begin(), data.end());
+    std::fwrite(body.data(), 1, body.size(), f);
+    const uint32_t crc = crc32(body.data(), body.size());
+    const uint8_t crcBytes[4] = {uint8_t(crc >> 24), uint8_t(crc >> 16), uint8_t(crc >> 8), uint8_t(crc)};
+    std::fwrite(crcBytes, 1, 4, f);
+}
+
+static bool writePng(const std::wstring& path, int w, int h, const std::vector<uint8_t>& rgb) {
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return false;
+    const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::fwrite(sig, 1, 8, f);
+    std::vector<uint8_t> ihdr = {uint8_t(w >> 24), uint8_t(w >> 16), uint8_t(w >> 8), uint8_t(w),
+                                 uint8_t(h >> 24), uint8_t(h >> 16), uint8_t(h >> 8), uint8_t(h), 8, 2, 0, 0, 0};
+    pngChunk(f, "IHDR", ihdr);
+    std::vector<uint8_t> raw;
+    raw.reserve(static_cast<size_t>(h) * (w * 3 + 1));
+    for (int y = 0; y < h; y++) {
+        raw.push_back(0);
+        raw.insert(raw.end(), rgb.begin() + static_cast<size_t>(y) * w * 3, rgb.begin() + static_cast<size_t>(y + 1) * w * 3);
+    }
+    std::vector<uint8_t> z = {0x78, 0x01};
+    uint32_t a = 1, b = 0;
+    for (uint8_t v : raw) {
+        a = (a + v) % 65521;
+        b = (b + a) % 65521;
+    }
+    for (size_t pos = 0; pos < raw.size();) {
+        const size_t n = std::min<size_t>(65535, raw.size() - pos);
+        z.push_back(pos + n == raw.size() ? 1 : 0);
+        z.push_back(uint8_t(n));
+        z.push_back(uint8_t(n >> 8));
+        z.push_back(uint8_t(~n));
+        z.push_back(uint8_t((~n) >> 8));
+        z.insert(z.end(), raw.begin() + pos, raw.begin() + pos + n);
+        pos += n;
+    }
+    const uint32_t adler = (b << 16) | a;
+    z.push_back(uint8_t(adler >> 24));
+    z.push_back(uint8_t(adler >> 16));
+    z.push_back(uint8_t(adler >> 8));
+    z.push_back(uint8_t(adler));
+    pngChunk(f, "IDAT", z);
+    pngChunk(f, "IEND", {});
+    std::fclose(f);
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fake runtime
+// ---------------------------------------------------------------------------------------------
+enum class Api { D3D11, D3D12 };
+
+struct MockSwapchain {
+    int width = 0, height = 0;
+    int64_t format = 0;
+    std::vector<ComPtr<ID3D11Texture2D>> tex11;
+    std::vector<ComPtr<ID3D12Resource>> tex12;
+    uint32_t next = 0;
+    int acquired = -1;
+    int lastReleased = -1;
+    int releases = 0;
+    bool destroyed = false;
+};
+
+struct Mock {
+    Api api = Api::D3D11;
+    ComPtr<ID3D11Device> dev11;
+    ComPtr<ID3D11DeviceContext> ctx11;
+    ComPtr<ID3D12Device> dev12;
+    ComPtr<ID3D12CommandQueue> queue12;
+
+    const XrInstance instance = reinterpret_cast<XrInstance>(static_cast<uintptr_t>(0x1001));
+    const XrSession session = reinterpret_cast<XrSession>(static_cast<uintptr_t>(0x2001));
+    const XrSpace spaceLocal = reinterpret_cast<XrSpace>(static_cast<uintptr_t>(0x3001));
+    const XrSpace spaceView = reinterpret_cast<XrSpace>(static_cast<uintptr_t>(0x3002));
+
+    std::vector<MockSwapchain*> swapchains;
+    int spacesAlive = 0;
+    bool sessionAlive = false;
+    bool instanceAlive = false;
+    XrPosef head{{0, 0, 0, 1}, {0, 0, 0}};
+    bool refuseQuads = false; // simulate a runtime that rejects our layers
+    int endFrameCalls = 0;
+    int stateErrors = 0;
+
+    // Last frame seen by the "runtime".
+    uint32_t lastLayerCount = 0;
+    const XrCompositionLayerBaseHeader* lastFirstLayer = nullptr;
+    std::vector<XrCompositionLayerQuad> lastQuads;
+};
+static Mock* g_mock = nullptr;
+
+static XrResult XRAPI_CALL mock_DestroyInstance(XrInstance) {
+    g_mock->instanceAlive = false;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_CreateSession(XrInstance, const XrSessionCreateInfo*, XrSession* session) {
+    *session = g_mock->session;
+    g_mock->sessionAlive = true;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_DestroySession(XrSession) {
+    g_mock->sessionAlive = false;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_CreateReferenceSpace(XrSession, const XrReferenceSpaceCreateInfo* info, XrSpace* space) {
+    if (info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL)
+        *space = g_mock->spaceLocal;
+    else if (info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_VIEW)
+        *space = g_mock->spaceView;
+    else
+        return XR_ERROR_REFERENCE_SPACE_UNSUPPORTED;
+    g_mock->spacesAlive++;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_DestroySpace(XrSpace) {
+    g_mock->spacesAlive--;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_LocateSpace(XrSpace space, XrSpace base, XrTime, XrSpaceLocation* location) {
+    if (space != g_mock->spaceView || base != g_mock->spaceLocal) return XR_ERROR_HANDLE_INVALID;
+    location->locationFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
+                              XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+    location->pose = g_mock->head;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_EnumerateSwapchainFormats(XrSession, uint32_t capacity, uint32_t* count, int64_t* formats) {
+    // The D3D12 scenario only offers BGRA so that both byte orders are exercised.
+    std::vector<int64_t> offered;
+    offered.push_back(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    if (g_mock->api == Api::D3D11) offered.push_back(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+    offered.push_back(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+    offered.push_back(DXGI_FORMAT_D32_FLOAT);
+    *count = static_cast<uint32_t>(offered.size());
+    if (capacity == 0) return XR_SUCCESS;
+    if (capacity < offered.size()) return XR_ERROR_SIZE_INSUFFICIENT;
+    for (size_t i = 0; i < offered.size(); i++) formats[i] = offered[i];
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_CreateSwapchain(XrSession, const XrSwapchainCreateInfo* info, XrSwapchain* swapchain) {
+    auto* sc = new MockSwapchain();
+    sc->width = static_cast<int>(info->width);
+    sc->height = static_cast<int>(info->height);
+    sc->format = info->format;
+    for (int i = 0; i < 3; i++) {
+        if (g_mock->api == Api::D3D11) {
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = info->width;
+            desc.Height = info->height;
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.Format = static_cast<DXGI_FORMAT>(info->format);
+            desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            ComPtr<ID3D11Texture2D> tex;
+            if (FAILED(g_mock->dev11->CreateTexture2D(&desc, nullptr, tex.put()))) return XR_ERROR_RUNTIME_FAILURE;
+            sc->tex11.push_back(tex);
+        } else {
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            desc.Width = info->width;
+            desc.Height = info->height;
+            desc.DepthOrArraySize = 1;
+            desc.MipLevels = 1;
+            desc.Format = static_cast<DXGI_FORMAT>(info->format);
+            desc.SampleDesc.Count = 1;
+            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            ComPtr<ID3D12Resource> tex;
+            // As the OpenXR specification says: colour images are handed out in the RENDER_TARGET state.
+            if (FAILED(g_mock->dev12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                                              nullptr, __uuidof(ID3D12Resource), reinterpret_cast<void**>(tex.put()))))
+                return XR_ERROR_RUNTIME_FAILURE;
+            sc->tex12.push_back(tex);
+        }
+    }
+    g_mock->swapchains.push_back(sc);
+    *swapchain = reinterpret_cast<XrSwapchain>(sc);
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_DestroySwapchain(XrSwapchain swapchain) {
+    reinterpret_cast<MockSwapchain*>(swapchain)->destroyed = true;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_EnumerateSwapchainImages(XrSwapchain swapchain, uint32_t capacity, uint32_t* count,
+                                                         XrSwapchainImageBaseHeader* images) {
+    auto* sc = reinterpret_cast<MockSwapchain*>(swapchain);
+    *count = 3;
+    if (capacity == 0) return XR_SUCCESS;
+    if (capacity < 3) return XR_ERROR_SIZE_INSUFFICIENT;
+    for (uint32_t i = 0; i < 3; i++) {
+        if (g_mock->api == Api::D3D11) {
+            auto* out = reinterpret_cast<XrSwapchainImageD3D11KHR*>(images) + i;
+            if (out->type != XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR) return XR_ERROR_VALIDATION_FAILURE;
+            out->texture = sc->tex11[i].get();
+        } else {
+            auto* out = reinterpret_cast<XrSwapchainImageD3D12KHR*>(images) + i;
+            if (out->type != XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR) return XR_ERROR_VALIDATION_FAILURE;
+            out->texture = sc->tex12[i].get();
+        }
+    }
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_AcquireSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageAcquireInfo*, uint32_t* index) {
+    auto* sc = reinterpret_cast<MockSwapchain*>(swapchain);
+    if (sc->acquired >= 0) {
+        g_mock->stateErrors++;
+        return XR_ERROR_CALL_ORDER_INVALID;
+    }
+    sc->acquired = static_cast<int>(sc->next);
+    *index = sc->next;
+    sc->next = (sc->next + 1) % 3;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_WaitSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageWaitInfo*) {
+    if (reinterpret_cast<MockSwapchain*>(swapchain)->acquired < 0) {
+        g_mock->stateErrors++;
+        return XR_ERROR_CALL_ORDER_INVALID;
+    }
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_ReleaseSwapchainImage(XrSwapchain swapchain, const XrSwapchainImageReleaseInfo*) {
+    auto* sc = reinterpret_cast<MockSwapchain*>(swapchain);
+    if (sc->acquired < 0) {
+        g_mock->stateErrors++;
+        return XR_ERROR_CALL_ORDER_INVALID;
+    }
+    sc->lastReleased = sc->acquired;
+    sc->acquired = -1;
+    sc->releases++;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_EndFrame(XrSession, const XrFrameEndInfo* info) {
+    g_mock->endFrameCalls++;
+    std::vector<XrCompositionLayerQuad> quads;
+    for (uint32_t i = 0; i < info->layerCount; i++) {
+        if (info->layers[i]->type == XR_TYPE_COMPOSITION_LAYER_QUAD)
+            quads.push_back(*reinterpret_cast<const XrCompositionLayerQuad*>(info->layers[i]));
+    }
+    if (g_mock->refuseQuads && !quads.empty()) return XR_ERROR_LAYER_INVALID;
+    g_mock->lastLayerCount = info->layerCount;
+    g_mock->lastFirstLayer = info->layerCount ? info->layers[0] : nullptr;
+    g_mock->lastQuads = quads;
+    return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL mock_GetInstanceProcAddr(XrInstance, const char* name, PFN_xrVoidFunction* function) {
+    struct Entry {
+        const char* name;
+        PFN_xrVoidFunction fn;
+    };
+#define ENTRY(n) {"xr" #n, reinterpret_cast<PFN_xrVoidFunction>(mock_##n)}
+    static const Entry entries[] = {
+        ENTRY(DestroyInstance),       ENTRY(CreateSession),         ENTRY(DestroySession),        ENTRY(CreateReferenceSpace),
+        ENTRY(DestroySpace),          ENTRY(LocateSpace),           ENTRY(EnumerateSwapchainFormats), ENTRY(CreateSwapchain),
+        ENTRY(DestroySwapchain),      ENTRY(EnumerateSwapchainImages), ENTRY(AcquireSwapchainImage), ENTRY(WaitSwapchainImage),
+        ENTRY(ReleaseSwapchainImage), ENTRY(EndFrame),
+    };
+#undef ENTRY
+    for (const auto& e : entries) {
+        if (std::strcmp(e.name, name) == 0) {
+            *function = e.fn;
+            return XR_SUCCESS;
+        }
+    }
+    *function = nullptr;
+    return XR_ERROR_FUNCTION_UNSUPPORTED;
+}
+static XrResult XRAPI_CALL mock_CreateApiLayerInstance(const XrInstanceCreateInfo*, const XrApiLayerCreateInfo*, XrInstance* instance) {
+    *instance = g_mock->instance;
+    g_mock->instanceAlive = true;
+    return XR_SUCCESS;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading a texture back
+// ---------------------------------------------------------------------------------------------
+static bool readTexture(Mock& mock, MockSwapchain* sc, int index, std::vector<uint8_t>& rgba) {
+    const bool bgra = sc->format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || sc->format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    rgba.assign(static_cast<size_t>(sc->width) * sc->height * 4, 0);
+    auto copyRows = [&](const uint8_t* src, size_t pitch) {
+        for (int y = 0; y < sc->height; y++) {
+            for (int x = 0; x < sc->width; x++) {
+                const uint8_t* p = src + y * pitch + x * 4;
+                uint8_t* o = &rgba[(static_cast<size_t>(y) * sc->width + x) * 4];
+                o[0] = bgra ? p[2] : p[0];
+                o[1] = p[1];
+                o[2] = bgra ? p[0] : p[2];
+                o[3] = p[3];
+            }
+        }
+    };
+    if (mock.api == Api::D3D11) {
+        D3D11_TEXTURE2D_DESC desc{};
+        sc->tex11[index]->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        if (FAILED(mock.dev11->CreateTexture2D(&desc, nullptr, staging.put()))) return false;
+        mock.ctx11->CopyResource(staging.get(), sc->tex11[index].get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(mock.ctx11->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+        copyRows(static_cast<const uint8_t*>(mapped.pData), mapped.RowPitch);
+        mock.ctx11->Unmap(staging.get(), 0);
+        return true;
+    }
+
+    ID3D12Resource* tex = sc->tex12[index].get();
+    const D3D12_RESOURCE_DESC desc = tex->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 total = 0;
+    mock.dev12->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buf{};
+    buf.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buf.Width = total;
+    buf.Height = 1;
+    buf.DepthOrArraySize = 1;
+    buf.MipLevels = 1;
+    buf.SampleDesc.Count = 1;
+    buf.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ComPtr<ID3D12Resource> readback;
+    ComPtr<ID3D12CommandAllocator> alloc;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    if (FAILED(mock.dev12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buf, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                   __uuidof(ID3D12Resource), reinterpret_cast<void**>(readback.put()))))
+        return false;
+    if (FAILED(mock.dev12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator),
+                                                  reinterpret_cast<void**>(alloc.put()))))
+        return false;
+    if (FAILED(mock.dev12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.get(), nullptr, __uuidof(ID3D12GraphicsCommandList),
+                                             reinterpret_cast<void**>(list.put()))))
+        return false;
+    if (FAILED(mock.dev12->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), reinterpret_cast<void**>(fence.put())))) return false;
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = tex;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(1, &barrier);
+    D3D12_TEXTURE_COPY_LOCATION src{};
+    src.pResource = tex;
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION dst{};
+    dst.pResource = readback.get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint = fp;
+    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    list->ResourceBarrier(1, &barrier);
+    list->Close();
+    ID3D12CommandList* lists[] = {list.get()};
+    mock.queue12->ExecuteCommandLists(1, lists);
+    mock.queue12->Signal(fence.get(), 1);
+    const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    fence->SetEventOnCompletion(1, event);
+    const bool done = WaitForSingleObject(event, 10000) == WAIT_OBJECT_0;
+    CloseHandle(event);
+    if (!done) return false;
+    void* mapped = nullptr;
+    if (FAILED(readback->Map(0, nullptr, &mapped))) return false;
+    copyRows(static_cast<const uint8_t*>(mapped) + fp.Offset, fp.Footprint.RowPitch);
+    readback->Unmap(0, nullptr);
+    return true;
+}
+
+struct Shot {
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgba; // the part of the texture shown by the quad
+    int opaqueText = 0;        // fully covered pixels
+    int redText = 0;           // fully covered, clearly red pixels
+    int background = 0;        // translucent pixels
+};
+
+// Reads what a quad shows and saves it as a PNG, blended over a scenery-like gradient.
+static bool capture(Mock& mock, const XrCompositionLayerQuad& quad, const std::wstring& path, Shot& shot) {
+    auto* sc = reinterpret_cast<MockSwapchain*>(quad.subImage.swapchain);
+    if (sc->lastReleased < 0) return false;
+    std::vector<uint8_t> full;
+    if (!readTexture(mock, sc, sc->lastReleased, full)) return false;
+    const XrRect2Di r = quad.subImage.imageRect;
+    if (r.offset.x < 0 || r.offset.y < 0 || r.extent.width <= 0 || r.extent.height <= 0 || r.offset.x + r.extent.width > sc->width ||
+        r.offset.y + r.extent.height > sc->height)
+        return false;
+    shot = Shot();
+    shot.w = r.extent.width;
+    shot.h = r.extent.height;
+    shot.rgba.resize(static_cast<size_t>(shot.w) * shot.h * 4);
+    const int margin = 24;
+    const int outW = shot.w + 2 * margin, outH = shot.h + 2 * margin;
+    std::vector<uint8_t> rgb(static_cast<size_t>(outW) * outH * 3);
+    for (int y = 0; y < outH; y++) {
+        for (int x = 0; x < outW; x++) {
+            // Sky-to-dashboard gradient, to judge legibility over bright and dark scenery.
+            const double t = static_cast<double>(y) / outH;
+            double back[3] = {150 - 120 * t, 185 - 150 * t, 215 - 170 * t};
+            const int sx = x - margin, sy = y - margin;
+            if (sx >= 0 && sy >= 0 && sx < shot.w && sy < shot.h) {
+                const uint8_t* p = &full[(static_cast<size_t>(r.offset.y + sy) * sc->width + r.offset.x + sx) * 4];
+                std::memcpy(&shot.rgba[(static_cast<size_t>(sy) * shot.w + sx) * 4], p, 4);
+                const double a = p[3] / 255.0;
+                for (int c = 0; c < 3; c++) back[c] = p[c] + back[c] * (1.0 - a); // premultiplied source
+                if (p[3] >= 250) {
+                    shot.opaqueText++;
+                    if (p[0] > 200 && p[1] < 90 && p[2] < 90) shot.redText++;
+                } else if (p[3] > 20) {
+                    shot.background++;
+                }
+            }
+            for (int c = 0; c < 3; c++)
+                rgb[(static_cast<size_t>(y) * outW + x) * 3 + c] = static_cast<uint8_t>(std::max(0.0, std::min(255.0, back[c])));
+        }
+    }
+    return writePng(path, outW, outH, rgb);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scenario
+// ---------------------------------------------------------------------------------------------
+typedef void (*SetTimeFn)(const char*);
+typedef void (*SetKeysFn)(const int*, int);
+
+struct LayerApi {
+    PFN_xrGetInstanceProcAddr gipa = nullptr;
+    PFN_xrCreateApiLayerInstance createInstance = nullptr;
+    PFN_xrCreateSession CreateSession = nullptr;
+    PFN_xrDestroySession DestroySession = nullptr;
+    PFN_xrEndFrame EndFrame = nullptr;
+    PFN_xrDestroyInstance DestroyInstance = nullptr;
+    SetTimeFn setTime = nullptr;
+    SetKeysFn setKeys = nullptr;
+};
+
+static std::wstring g_dllDir, g_outDir;
+
+static void writeIni(const std::string& text) {
+    FILE* f = _wfopen((g_dllDir + L"hourVR.ini").c_str(), L"wb");
+    if (f) {
+        std::fwrite(text.data(), 1, text.size(), f);
+        std::fclose(f);
+    }
+}
+static hourvr::Ini readIni() {
+    hourvr::Ini ini;
+    std::string text;
+    FILE* f = _wfopen((g_dllDir + L"hourVR.ini").c_str(), L"rb");
+    if (f) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    ini.parse(text);
+    return ini;
+}
+
+static XrResult submitFrame(const LayerApi& api, Mock& mock, bool withLayer = true) {
+    static XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    const XrCompositionLayerBaseHeader* layers[] = {reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)};
+    XrFrameEndInfo info{XR_TYPE_FRAME_END_INFO};
+    info.displayTime = 1000;
+    info.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    info.layerCount = withLayer ? 1 : 0;
+    info.layers = withLayer ? layers : nullptr;
+    const XrResult r = api.EndFrame(mock.session, &info);
+    if (withLayer && XR_SUCCEEDED(r) && mock.lastFirstLayer != layers[0]) {
+        std::printf("  FAILED: the game's own layer is no longer first\n");
+        g_failed++;
+    }
+    return r;
+}
+
+// Submits frames (like a game at ~200 fps) until the condition holds.
+static bool pump(const LayerApi& api, Mock& mock, const std::function<bool()>& cond, int timeoutMs = 8000) {
+    const DWORD start = GetTickCount();
+    for (;;) {
+        if (XR_FAILED(submitFrame(api, mock))) return false;
+        if (cond()) return true;
+        if (GetTickCount() - start > static_cast<DWORD>(timeoutMs)) return false;
+        Sleep(5);
+    }
+}
+
+static const XrCompositionLayerQuad* findQuad(const Mock& mock, XrSpace space) {
+    for (const auto& q : mock.lastQuads)
+        if (q.space == space) return &q;
+    return nullptr;
+}
+
+static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
+    std::printf("=== scenario %ls ===\n", tag);
+    Mock mock;
+    mock.api = apiKind;
+    g_mock = &mock;
+
+    // Software (WARP) devices: no graphics card needed.
+    if (apiKind == Api::D3D11) {
+        const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+        REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &level, 1, D3D11_SDK_VERSION, mock.dev11.put(),
+                                            nullptr, mock.ctx11.put())));
+    } else {
+        ComPtr<IDXGIFactory4> factory;
+        REQUIRE(SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(factory.put()))));
+        ComPtr<IDXGIAdapter> warp;
+        REQUIRE(SUCCEEDED(factory->EnumWarpAdapter(__uuidof(IDXGIAdapter), reinterpret_cast<void**>(warp.put()))));
+        REQUIRE(SUCCEEDED(D3D12CreateDevice(warp.get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device),
+                                            reinterpret_cast<void**>(mock.dev12.put()))));
+        D3D12_COMMAND_QUEUE_DESC qd{};
+        qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        REQUIRE(SUCCEEDED(mock.dev12->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), reinterpret_cast<void**>(mock.queue12.put()))));
+    }
+
+    LayerApi api;
+    api.setTime = reinterpret_cast<SetTimeFn>(reinterpret_cast<void*>(GetProcAddress(dll, "hourvr_test_set_time")));
+    api.setKeys = reinterpret_cast<SetKeysFn>(reinterpret_cast<void*>(GetProcAddress(dll, "hourvr_test_set_keys")));
+    auto negotiate = reinterpret_cast<XrResult(XRAPI_CALL*)(const XrNegotiateLoaderInfo*, const char*, XrNegotiateApiLayerRequest*)>(
+        reinterpret_cast<void*>(GetProcAddress(dll, "xrNegotiateLoaderApiLayerInterface")));
+    REQUIRE(api.setTime && api.setKeys && negotiate);
+
+    writeIni("[general]\r\nvisible=1\r\nlangue=fr\r\ntaille=80\r\n[alarme]\r\nactive=0\r\nheure=21:50\r\nmessage=Pause\r\nson=0\r\n");
+    api.setTime("2026-12-05 21:47:00");
+    api.setKeys(nullptr, 0); // no key pressed
+
+    // --- What the OpenXR loader does ---
+    XrNegotiateLoaderInfo loaderInfo{};
+    loaderInfo.structType = XR_LOADER_INTERFACE_STRUCT_LOADER_INFO;
+    loaderInfo.structVersion = XR_LOADER_INFO_STRUCT_VERSION;
+    loaderInfo.structSize = sizeof(loaderInfo);
+    loaderInfo.minInterfaceVersion = 1;
+    loaderInfo.maxInterfaceVersion = XR_CURRENT_LOADER_API_LAYER_VERSION;
+    loaderInfo.minApiVersion = XR_MAKE_VERSION(1, 0, 0);
+    loaderInfo.maxApiVersion = XR_MAKE_VERSION(1, 0x3ff, 0xfff);
+    XrNegotiateApiLayerRequest request{};
+    request.structType = XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST;
+    request.structVersion = XR_API_LAYER_INFO_STRUCT_VERSION;
+    request.structSize = sizeof(request);
+    CHECK(XR_FAILED(negotiate(&loaderInfo, "XR_APILAYER_other_layer", &request)));
+    REQUIRE(XR_SUCCEEDED(negotiate(&loaderInfo, "XR_APILAYER_MAULINK_hourvr", &request)));
+    REQUIRE(request.getInstanceProcAddr && request.createApiLayerInstance);
+    api.gipa = request.getInstanceProcAddr;
+    api.createInstance = request.createApiLayerInstance;
+
+    XrApiLayerNextInfo nextInfo{};
+    nextInfo.structType = XR_LOADER_INTERFACE_STRUCT_API_LAYER_NEXT_INFO;
+    nextInfo.structVersion = XR_API_LAYER_NEXT_INFO_STRUCT_VERSION;
+    nextInfo.structSize = sizeof(nextInfo);
+    std::strcpy(nextInfo.layerName, "XR_APILAYER_MAULINK_hourvr");
+    nextInfo.nextGetInstanceProcAddr = mock_GetInstanceProcAddr;
+    nextInfo.nextCreateApiLayerInstance = mock_CreateApiLayerInstance;
+    XrApiLayerCreateInfo layerInfo{};
+    layerInfo.structType = XR_LOADER_INTERFACE_STRUCT_API_LAYER_CREATE_INFO;
+    layerInfo.structVersion = XR_API_LAYER_CREATE_INFO_STRUCT_VERSION;
+    layerInfo.structSize = sizeof(layerInfo);
+    layerInfo.nextInfo = &nextInfo;
+    XrInstanceCreateInfo instanceInfo{XR_TYPE_INSTANCE_CREATE_INFO};
+    std::strcpy(instanceInfo.applicationInfo.applicationName, "hourVR test game");
+    instanceInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+    XrInstance instance = XR_NULL_HANDLE;
+    REQUIRE(XR_SUCCEEDED(api.createInstance(&instanceInfo, &layerInfo, &instance)));
+    CHECK(instance == mock.instance);
+
+    auto resolve = [&](const char* name) {
+        PFN_xrVoidFunction fn = nullptr;
+        api.gipa(instance, name, &fn);
+        return fn;
+    };
+    api.CreateSession = reinterpret_cast<PFN_xrCreateSession>(resolve("xrCreateSession"));
+    api.DestroySession = reinterpret_cast<PFN_xrDestroySession>(resolve("xrDestroySession"));
+    api.EndFrame = reinterpret_cast<PFN_xrEndFrame>(resolve("xrEndFrame"));
+    api.DestroyInstance = reinterpret_cast<PFN_xrDestroyInstance>(resolve("xrDestroyInstance"));
+    REQUIRE(api.CreateSession && api.DestroySession && api.EndFrame && api.DestroyInstance);
+    CHECK(api.EndFrame != mock_EndFrame);                                                         // hooked
+    CHECK(resolve("xrLocateSpace") == reinterpret_cast<PFN_xrVoidFunction>(mock_LocateSpace));   // untouched
+    PFN_xrVoidFunction unknown = reinterpret_cast<PFN_xrVoidFunction>(mock_EndFrame);
+    CHECK(XR_FAILED(api.gipa(instance, "xrNoSuchFunction", &unknown)));
+
+    // --- The game creates its session ---
+    XrGraphicsBindingD3D11KHR binding11{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR};
+    binding11.device = mock.dev11.get();
+    XrGraphicsBindingD3D12KHR binding12{XR_TYPE_GRAPHICS_BINDING_D3D12_KHR};
+    binding12.device = mock.dev12.get();
+    binding12.queue = mock.queue12.get();
+    XrSessionCreateInfo sessionInfo{XR_TYPE_SESSION_CREATE_INFO};
+    sessionInfo.next = apiKind == Api::D3D11 ? static_cast<const void*>(&binding11) : static_cast<const void*>(&binding12);
+    XrSession session = XR_NULL_HANDLE;
+    REQUIRE(XR_SUCCEEDED(api.CreateSession(instance, &sessionInfo, &session)));
+
+    const std::wstring prefix = g_outDir + tag + L"_";
+    Shot shot;
+
+    // 1. The clock appears in the cockpit.
+    std::printf("- clock panel\n");
+    REQUIRE(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+    CHECK(mock.lastLayerCount == 2);
+    CHECK(mock.swapchains.size() == 2);
+    CHECK(mock.spacesAlive == 2);
+    const XrCompositionLayerQuad panel1 = *findQuad(mock, mock.spaceLocal);
+    CHECK(findQuad(mock, mock.spaceView) == nullptr); // no alarm banner
+    CHECK(panel1.layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
+    CHECK(panel1.eyeVisibility == XR_EYE_VISIBILITY_BOTH);
+    CHECK(std::fabs(panel1.pose.position.x - 0.0f) < 1e-4f && std::fabs(panel1.pose.position.y + 0.30f) < 1e-4f &&
+          std::fabs(panel1.pose.position.z + 0.70f) < 1e-4f);
+    CHECK(panel1.size.width > 0.08f && panel1.size.width < 0.30f);
+    CHECK(std::fabs(panel1.size.width / panel1.size.height -
+                    static_cast<float>(panel1.subImage.imageRect.extent.width) / panel1.subImage.imageRect.extent.height) < 1e-3f);
+    REQUIRE(capture(mock, panel1, prefix + L"1_heure.png", shot));
+    std::printf("  panel %dx%d px, %.1f x %.1f cm, text pixels %d, background pixels %d\n", shot.w, shot.h, panel1.size.width * 100,
+                panel1.size.height * 100, shot.opaqueText, shot.background);
+    CHECK(shot.opaqueText > 5000);  // "21:47" and the date are drawn
+    CHECK(shot.background > 50000); // translucent backdrop
+    CHECK(shot.redText == 0);
+    const int heightWithoutAlarm = shot.h;
+
+    // 2. A frame without layers stays empty.
+    CHECK(XR_SUCCEEDED(submitFrame(api, mock, false)));
+    CHECK(mock.lastLayerCount == 0);
+
+    // 3. Ctrl+F12 hides, Ctrl+F12 shows; the state is saved.
+    std::printf("- Ctrl+F12\n");
+    const int ctrlF12[] = {0x11, 0x7B};
+    api.setKeys(ctrlF12, 2);
+    CHECK(pump(api, mock, [&] { return mock.lastQuads.empty(); }));
+    CHECK(readIni().get("general", "visible") == "0");
+    api.setKeys(nullptr, 0);
+    submitFrame(api, mock);
+    Sleep(100);
+    submitFrame(api, mock);
+    CHECK(mock.lastQuads.empty()); // stays hidden once the key is released
+    api.setKeys(ctrlF12, 2);
+    CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+    CHECK(readIni().get("general", "visible") == "1");
+    api.setKeys(nullptr, 0);
+    submitFrame(api, mock);
+
+    // 4. An alarm is switched on in the settings program: its time and countdown appear.
+    std::printf("- alarm countdown\n");
+    {
+        hourvr::Ini ini = readIni();
+        ini.set("alarme", "active", "1");
+        writeIni(ini.serialize());
+    }
+    REQUIRE(pump(api, mock, [&] {
+        const auto* q = findQuad(mock, mock.spaceLocal);
+        return q && q->subImage.imageRect.extent.height > heightWithoutAlarm;
+    }));
+    REQUIRE(capture(mock, *findQuad(mock, mock.spaceLocal), prefix + L"2_alarme_decompte.png", shot));
+    CHECK(shot.redText == 0);
+    CHECK(findQuad(mock, mock.spaceView) == nullptr);
+
+    // 5. The alarm time is reached: red banner in front of the eyes, moving.
+    std::printf("- alarm rings\n");
+    api.setTime("2026-12-05 21:50:00");
+    REQUIRE(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
+    const XrCompositionLayerQuad banner1 = *findQuad(mock, mock.spaceView);
+    CHECK(banner1.pose.position.z < -0.5f);
+    CHECK(banner1.size.width > 0.3f && banner1.size.width < 0.8f);
+    REQUIRE(capture(mock, banner1, prefix + L"3_alarme_bandeau.png", shot));
+    std::printf("  banner %dx%d px, red pixels %d\n", shot.w, shot.h, shot.redText);
+    CHECK(shot.redText > 3000);
+    Sleep(150);
+    submitFrame(api, mock);
+    REQUIRE(findQuad(mock, mock.spaceView) != nullptr);
+    CHECK(std::fabs(findQuad(mock, mock.spaceView)->pose.position.x - banner1.pose.position.x) > 0.005f); // it moves
+    // The cockpit panel shows the alarm in red.
+    CHECK(pump(api, mock, [&] {
+        const auto* q = findQuad(mock, mock.spaceLocal);
+        Shot s;
+        return q && capture(mock, *q, prefix + L"4_alarme_panneau.png", s) && s.redText > 500;
+    }));
+    // A one-shot alarm switches itself off in the settings.
+    CHECK(pump(api, mock, [&] { return readIni().get("alarme", "active") == "0"; }));
+
+    // 6. Ctrl+F12 stops the alarm without hiding the clock.
+    std::printf("- alarm stopped with the key\n");
+    api.setKeys(ctrlF12, 2);
+    CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
+    api.setKeys(nullptr, 0);
+    submitFrame(api, mock);
+    Sleep(100);
+    submitFrame(api, mock);
+    CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
+    CHECK(readIni().get("general", "visible") == "1");
+
+    // 7. Ctrl+F11 places the panel where the player looks.
+    std::printf("- Ctrl+F11 placement\n");
+    hourvr::Position look;
+    look.yawDeg = 20;
+    look.pitchDeg = -10;
+    const hourvr::Pose lookPose = hourvr::poseFromPosition(look);
+    mock.head.orientation = {static_cast<float>(lookPose.q.x), static_cast<float>(lookPose.q.y), static_cast<float>(lookPose.q.z),
+                             static_cast<float>(lookPose.q.w)};
+    mock.head.position = {0.10f, 0.05f, 0.0f};
+    const int ctrlF11[] = {0x11, 0x7A};
+    api.setKeys(ctrlF11, 2);
+    CHECK(pump(api, mock, [&] {
+        const auto* q = findQuad(mock, mock.spaceLocal);
+        return q && std::fabs(q->pose.position.x - panel1.pose.position.x) > 0.05f;
+    }));
+    api.setKeys(nullptr, 0);
+    submitFrame(api, mock);
+    if (const auto* q = findQuad(mock, mock.spaceLocal)) {
+        const double dist = std::sqrt(0.30 * 0.30 + 0.70 * 0.70); // same distance as before
+        const hourvr::Vec3 gaze = hourvr::rotate(lookPose.q, hourvr::Vec3{0, 0, -1});
+        CHECK(std::fabs(q->pose.position.x - (0.10 + gaze.x * dist)) < 0.002);
+        CHECK(std::fabs(q->pose.position.y - (0.05 + gaze.y * dist)) < 0.002);
+        CHECK(std::fabs(q->pose.position.z - (0.00 + gaze.z * dist)) < 0.002);
+        const hourvr::Quat qq{q->pose.orientation.x, q->pose.orientation.y, q->pose.orientation.z, q->pose.orientation.w};
+        const hourvr::Vec3 normal = hourvr::rotate(qq, hourvr::Vec3{0, 0, 1});
+        CHECK(std::fabs(normal.x + gaze.x) < 0.01 && std::fabs(normal.y + gaze.y) < 0.01 && std::fabs(normal.z + gaze.z) < 0.01); // faces the head
+    }
+    CHECK(readIni().has("position:mock_runtime_test.exe", "x_cm")); // saved for this game only
+    CHECK(!readIni().has("position", "x_cm") || readIni().get("position", "x_cm") == "0.0");
+
+    // 8. Size, colour and font changed in the settings program while the game runs.
+    std::printf("- live settings\n");
+    const float widthBefore = findQuad(mock, mock.spaceLocal) ? findQuad(mock, mock.spaceLocal)->size.width : 0.0f;
+    {
+        hourvr::Ini ini = readIni();
+        ini.set("general", "taille", "160");
+        ini.set("general", "couleur", "#FFB000");
+        ini.set("general", "police", "Bahnschrift");
+        ini.set("general", "afficher_date", "0");
+        writeIni(ini.serialize());
+    }
+    CHECK(pump(api, mock, [&] {
+        const auto* q = findQuad(mock, mock.spaceLocal);
+        return q && q->size.width > widthBefore * 1.5f && q->subImage.imageRect.extent.height < heightWithoutAlarm;
+    }));
+    if (const auto* q = findQuad(mock, mock.spaceLocal)) {
+        REQUIRE(capture(mock, *q, prefix + L"5_couleur_taille.png", shot));
+        int amber = 0;
+        for (size_t i = 0; i < shot.rgba.size(); i += 4)
+            if (shot.rgba[i + 3] >= 250 && shot.rgba[i] > 240 && shot.rgba[i + 1] > 150 && shot.rgba[i + 1] < 200 && shot.rgba[i + 2] < 30) amber++;
+        std::printf("  amber pixels %d\n", amber);
+        CHECK(amber > 3000);
+    }
+
+    // 9. A runtime that refuses our layers still gets the game's frame.
+    std::printf("- refused layers\n");
+    mock.refuseQuads = true;
+    const int callsBefore = mock.endFrameCalls;
+    CHECK(XR_SUCCEEDED(submitFrame(api, mock)));
+    CHECK(mock.endFrameCalls == callsBefore + 2); // tried with, then without
+    CHECK(mock.lastLayerCount == 1);
+    mock.refuseQuads = false;
+    submitFrame(api, mock);
+    CHECK(mock.lastLayerCount == 1 && mock.lastQuads.empty()); // the overlay stays out for this session
+
+    // --- The game quits ---
+    CHECK(XR_SUCCEEDED(api.DestroySession(session)));
+    CHECK(!mock.sessionAlive);
+    CHECK(mock.spacesAlive == 0);
+    for (auto* sc : mock.swapchains) CHECK(sc->destroyed);
+    CHECK(XR_SUCCEEDED(api.DestroyInstance(instance)));
+    CHECK(!mock.instanceAlive);
+    CHECK(mock.stateErrors == 0);
+    for (auto* sc : mock.swapchains) delete sc;
+    api.setTime("");
+    api.setKeys(nullptr, -1);
+    g_mock = nullptr;
+}
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc < 3) {
+        std::printf("usage: mock_runtime_test <layer dll> <output dir>\n");
+        return 2;
+    }
+    const std::wstring dllPath = argv[1];
+    g_outDir = argv[2];
+    if (!g_outDir.empty() && g_outDir.back() != L'\\' && g_outDir.back() != L'/') g_outDir += L'\\';
+    CreateDirectoryW(g_outDir.c_str(), nullptr);
+    const size_t slash = dllPath.find_last_of(L"\\/");
+    g_dllDir = slash == std::wstring::npos ? L"" : dllPath.substr(0, slash + 1);
+
+    const HMODULE dll = LoadLibraryW(dllPath.c_str());
+    if (!dll) {
+        std::printf("cannot load the layer DLL (error %lu)\n", GetLastError());
+        return 2;
+    }
+    runScenario(dll, Api::D3D11, L"d3d11");
+    runScenario(dll, Api::D3D12, L"d3d12");
+    FreeLibrary(dll);
+
+    if (g_failed) {
+        std::printf("%d check(s) FAILED\n", g_failed);
+        return 1;
+    }
+    std::printf("mock runtime tests: all passed\n");
+    return 0;
+}

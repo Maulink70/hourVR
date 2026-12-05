@@ -1,0 +1,828 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Text;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace HourVR
+{
+    /// <summary>
+    /// The settings window. Every change is written to the settings file at once; the overlay
+    /// reads the file again within half a second, so changes show up live in the headset.
+    /// </summary>
+    internal sealed class MainForm : Form
+    {
+        private sealed class Profile
+        {
+            public string Section;
+            public string Label;
+            public override string ToString() { return Label; }
+        }
+
+        private static readonly string[] FontChoices =
+        {
+            "Segoe UI", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Calibri", "Consolas", "Impact",
+        };
+        private static readonly Color[] ColorPresets =
+        {
+            Color.FromArgb(255, 255, 255), Color.FromArgb(255, 176, 0), Color.FromArgb(124, 252, 138),
+            Color.FromArgb(92, 225, 255), Color.FromArgb(255, 228, 92), Color.FromArgb(255, 122, 89),
+        };
+
+        private readonly string iniPath = Installer.IniPath;
+        private IniFile ini = new IniFile();
+        private long iniStamp = -1;
+        private bool loading;
+        private UpdateInfo pendingUpdate;
+        private bool busy;
+
+        // Header
+        private Label lblState;
+        private Button btnUpdate;
+        // Display tab
+        private CheckBox chkVisible, chkDate, chk24h;
+        private HotkeyBox keyToggle, keyPlace;
+        private TrackBar trkSize, trkBackground;
+        private Label lblSize, lblBackground;
+        private Button btnColor;
+        private ComboBox cmbFont;
+        private PreviewPanel preview;
+        // Alarm tab
+        private CheckBox chkAlarm, chkSound, chkRepeat;
+        private DateTimePicker dtAlarm;
+        private Label lblCountdown, lblAlarmHelp;
+        private TextBox txtMessage;
+        private NumericUpDown numRing;
+        // Position tab
+        private ComboBox cmbProfile;
+        private Button btnDeleteProfile;
+        private NumericUpDown numX, numY, numDistance, numYaw, numPitch;
+        private Label lblPlaceHelp;
+        // Program tab
+        private Label lblVersion, lblLayer, lblUpdate;
+        private CheckBox chkAutoUpdate, chkTestBuilds;
+        private Button btnCheck;
+        // Footer
+        private Label lblStatus;
+        private readonly Timer timer = new Timer();
+
+        public MainForm(bool justUpdated, string startupError)
+        {
+            Text = "hourVR";
+            Font = new Font("Segoe UI", 9f);
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(500, 600);
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("hourVR.icon.ico"))
+                    if (s != null) Icon = new Icon(s);
+            }
+            catch (Exception)
+            {
+            }
+
+            SuspendLayout();
+            BuildHeader();
+            var tabs = new TabControl { Location = new Point(12, 70), Size = new Size(476, 494) };
+            tabs.TabPages.Add(BuildDisplayTab());
+            tabs.TabPages.Add(BuildAlarmTab());
+            tabs.TabPages.Add(BuildPositionTab());
+            tabs.TabPages.Add(BuildProgramTab());
+            Controls.Add(tabs);
+            lblStatus = new Label { Location = new Point(14, 572), Size = new Size(472, 20), ForeColor = SystemColors.GrayText };
+            Controls.Add(lblStatus);
+            ResumeLayout(false);
+            PerformLayout();
+
+            Reload();
+            RefreshState();
+            if (startupError != null) SetStatus(startupError);
+            else if (justUpdated) SetStatus("Mise à jour installée : version " + BuildInfo.Version + " (build " + BuildInfo.Build + ").");
+
+            timer.Interval = 500;
+            timer.Tick += delegate { OnTimer(); };
+            timer.Start();
+            Shown += delegate
+            {
+                if (ini.GetBool(Settings.Program, "maj_auto", true)) CheckForUpdates(false);
+            };
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // Building the window
+        // -----------------------------------------------------------------------------------------
+
+        private void BuildHeader()
+        {
+            var picture = new PictureBox { Location = new Point(14, 12), Size = new Size(46, 46), SizeMode = PictureBoxSizeMode.Zoom };
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("hourVR.icon.ico"))
+                    if (s != null) picture.Image = new Icon(s, 256, 256).ToBitmap();
+            }
+            catch (Exception)
+            {
+            }
+            Controls.Add(picture);
+            Controls.Add(new Label
+            {
+                Text = "hourVR",
+                Location = new Point(68, 8),
+                AutoSize = true,
+                Font = new Font("Segoe UI Semibold", 15f),
+            });
+            lblState = new Label { Location = new Point(71, 40), Size = new Size(250, 20) };
+            Controls.Add(lblState);
+            btnUpdate = new Button { Location = new Point(318, 18), Size = new Size(168, 34), Visible = false };
+            btnUpdate.Click += delegate { ApplyUpdate(); };
+            Controls.Add(btnUpdate);
+        }
+
+        private static Label Caption(TabPage page, string text, int y)
+        {
+            var label = new Label { Text = text, Location = new Point(14, y + 4), Size = new Size(166, 20) };
+            page.Controls.Add(label);
+            return label;
+        }
+
+        private static Label Hint(TabPage page, string text, int x, int y, int width)
+        {
+            var label = new Label { Text = text, Location = new Point(x, y + 4), Size = new Size(width, 20), ForeColor = SystemColors.GrayText };
+            page.Controls.Add(label);
+            return label;
+        }
+
+        private TabPage BuildDisplayTab()
+        {
+            var page = new TabPage("Affichage") { UseVisualStyleBackColor = true };
+            int y = 14;
+
+            chkVisible = new CheckBox { Text = "Afficher l'heure dans le casque", Location = new Point(16, y), Size = new Size(300, 22) };
+            chkVisible.CheckedChanged += delegate { Change(Settings.General, "visible", chkVisible.Checked ? "1" : "0"); };
+            page.Controls.Add(chkVisible);
+            y += 32;
+
+            Caption(page, "Touche afficher / masquer", y);
+            keyToggle = new HotkeyBox { Location = new Point(184, y), Size = new Size(130, 23) };
+            keyToggle.HotkeyChanged += delegate { Change(Settings.General, "touche_afficher", keyToggle.Hotkey); };
+            page.Controls.Add(keyToggle);
+            Hint(page, "clique, puis appuie", 322, y, 140);
+            y += 34;
+
+            chkDate = new CheckBox { Text = "Afficher la date", Location = new Point(16, y), Size = new Size(160, 22) };
+            chkDate.CheckedChanged += delegate { Change(Settings.General, "afficher_date", chkDate.Checked ? "1" : "0"); };
+            page.Controls.Add(chkDate);
+            chk24h = new CheckBox { Text = "Format 24 heures", Location = new Point(184, y), Size = new Size(160, 22) };
+            chk24h.CheckedChanged += delegate { Change(Settings.General, "format_24h", chk24h.Checked ? "1" : "0"); };
+            page.Controls.Add(chk24h);
+            y += 34;
+
+            Caption(page, "Taille des caractères", y);
+            trkSize = new TrackBar
+            {
+                Location = new Point(178, y - 2), Size = new Size(220, 30), AutoSize = false,
+                Minimum = 20, Maximum = 300, TickFrequency = 20, SmallChange = 5, LargeChange = 20,
+            };
+            trkSize.ValueChanged += delegate
+            {
+                lblSize.Text = trkSize.Value + " %";
+                Change(Settings.General, "taille", trkSize.Value.ToString(CultureInfo.InvariantCulture));
+            };
+            page.Controls.Add(trkSize);
+            lblSize = new Label { Location = new Point(402, y + 4), Size = new Size(56, 20) };
+            page.Controls.Add(lblSize);
+            y += 38;
+
+            Caption(page, "Couleur des caractères", y);
+            btnColor = new Button { Location = new Point(184, y - 1), Size = new Size(58, 26), FlatStyle = FlatStyle.Flat };
+            btnColor.Click += delegate
+            {
+                using (var dialog = new ColorDialog { Color = btnColor.BackColor, FullOpen = true })
+                    if (dialog.ShowDialog(this) == DialogResult.OK) SetColor(dialog.Color);
+            };
+            page.Controls.Add(btnColor);
+            int x = 254;
+            foreach (Color preset in ColorPresets)
+            {
+                Color chosen = preset;
+                var swatch = new Button { Location = new Point(x, y), Size = new Size(24, 24), FlatStyle = FlatStyle.Flat, BackColor = chosen };
+                swatch.FlatAppearance.BorderColor = Color.Gray;
+                swatch.Click += delegate { SetColor(chosen); };
+                page.Controls.Add(swatch);
+                x += 30;
+            }
+            y += 36;
+
+            Caption(page, "Police", y);
+            cmbFont = new ComboBox { Location = new Point(184, y), Size = new Size(214, 23), DropDownStyle = ComboBoxStyle.DropDownList };
+            var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                using (var fonts = new InstalledFontCollection())
+                    foreach (FontFamily family in fonts.Families) installed.Add(family.Name);
+            }
+            catch (Exception)
+            {
+            }
+            foreach (string name in FontChoices)
+                if (installed.Count == 0 || installed.Contains(name)) cmbFont.Items.Add(name);
+            cmbFont.SelectedIndexChanged += delegate
+            {
+                if (cmbFont.SelectedItem != null) Change(Settings.General, "police", (string)cmbFont.SelectedItem);
+            };
+            page.Controls.Add(cmbFont);
+            y += 34;
+
+            Caption(page, "Fond sombre derrière l'heure", y);
+            trkBackground = new TrackBar
+            {
+                Location = new Point(178, y - 2), Size = new Size(220, 30), AutoSize = false,
+                Minimum = 0, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10,
+            };
+            trkBackground.ValueChanged += delegate
+            {
+                lblBackground.Text = trkBackground.Value + " %";
+                Change(Settings.General, "fond_opacite", trkBackground.Value.ToString(CultureInfo.InvariantCulture));
+            };
+            page.Controls.Add(trkBackground);
+            lblBackground = new Label { Location = new Point(402, y + 4), Size = new Size(56, 20) };
+            page.Controls.Add(lblBackground);
+            y += 42;
+
+            Hint(page, "Aperçu (la taille réelle se juge dans le casque)", 14, y - 4, 400);
+            y += 20;
+            preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 150), BorderStyle = BorderStyle.FixedSingle };
+            page.Controls.Add(preview);
+            return page;
+        }
+
+        private TabPage BuildAlarmTab()
+        {
+            var page = new TabPage("Alarme") { UseVisualStyleBackColor = true };
+            int y = 14;
+
+            chkAlarm = new CheckBox { Text = "Alarme active", Location = new Point(16, y), Size = new Size(200, 22) };
+            chkAlarm.CheckedChanged += delegate { Change(Settings.Alarm, "active", chkAlarm.Checked ? "1" : "0"); };
+            page.Controls.Add(chkAlarm);
+            y += 34;
+
+            Caption(page, "Heure de l'alarme", y);
+            dtAlarm = new DateTimePicker
+            {
+                Location = new Point(184, y), Size = new Size(80, 23), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true,
+            };
+            dtAlarm.ValueChanged += delegate { Change(Settings.Alarm, "heure", dtAlarm.Value.ToString("HH:mm", CultureInfo.InvariantCulture)); };
+            page.Controls.Add(dtAlarm);
+            y += 36;
+
+            Caption(page, "Ou sonner dans", y);
+            int x = 184;
+            foreach (int minutes in new[] { 15, 30, 60, 90, 120 })
+            {
+                int delay = minutes;
+                string text = minutes < 60 ? minutes + " min" : (minutes / 60) + " h" + (minutes % 60 == 0 ? "" : " " + (minutes % 60));
+                var button = new Button { Text = text, Location = new Point(x, y - 1), Size = new Size(52, 26) };
+                button.Click += delegate { AlarmIn(delay); };
+                page.Controls.Add(button);
+                x += 55;
+            }
+            y += 38;
+
+            lblCountdown = new Label { Location = new Point(184, y), Size = new Size(270, 22), Font = new Font("Segoe UI Semibold", 10f) };
+            page.Controls.Add(lblCountdown);
+            y += 36;
+
+            Caption(page, "Message (facultatif)", y);
+            txtMessage = new TextBox { Location = new Point(184, y), Size = new Size(268, 23), MaxLength = 40 };
+            txtMessage.TextChanged += delegate { Change(Settings.Alarm, "message", txtMessage.Text.Replace("\r", " ").Replace("\n", " ").Trim()); };
+            page.Controls.Add(txtMessage);
+            y += 36;
+
+            chkSound = new CheckBox { Text = "Jouer un son", Location = new Point(16, y), Size = new Size(160, 22) };
+            chkSound.CheckedChanged += delegate { Change(Settings.Alarm, "son", chkSound.Checked ? "1" : "0"); };
+            page.Controls.Add(chkSound);
+            chkRepeat = new CheckBox { Text = "Répéter tous les jours", Location = new Point(184, y), Size = new Size(200, 22) };
+            chkRepeat.CheckedChanged += delegate { Change(Settings.Alarm, "repeter", chkRepeat.Checked ? "1" : "0"); };
+            page.Controls.Add(chkRepeat);
+            y += 34;
+
+            Caption(page, "Durée de la sonnerie", y);
+            numRing = new NumericUpDown { Location = new Point(184, y), Size = new Size(70, 23), Minimum = 5, Maximum = 600, Increment = 5 };
+            numRing.ValueChanged += delegate { Change(Settings.Alarm, "duree_s", ((int)numRing.Value).ToString(CultureInfo.InvariantCulture)); };
+            page.Controls.Add(numRing);
+            Hint(page, "secondes", 262, y, 100);
+            y += 44;
+
+            lblAlarmHelp = new Label { Location = new Point(16, y), Size = new Size(436, 90), ForeColor = SystemColors.GrayText };
+            page.Controls.Add(lblAlarmHelp);
+            return page;
+        }
+
+        private NumericUpDown PositionField(TabPage page, string caption, string unit, string hint, int y, decimal min, decimal max, string key)
+        {
+            Caption(page, caption, y);
+            var field = new NumericUpDown
+            {
+                Location = new Point(184, y), Size = new Size(74, 23), Minimum = min, Maximum = max, DecimalPlaces = 1, Increment = 1,
+            };
+            field.ValueChanged += delegate
+            {
+                var profile = cmbProfile.SelectedItem as Profile;
+                if (profile != null) Change(profile.Section, key, IniFile.FormatDouble((double)field.Value));
+            };
+            page.Controls.Add(field);
+            Hint(page, unit + "   " + hint, 264, y, 196);
+            return field;
+        }
+
+        private TabPage BuildPositionTab()
+        {
+            var page = new TabPage("Position") { UseVisualStyleBackColor = true };
+            int y = 14;
+
+            Caption(page, "Réglage pour", y);
+            cmbProfile = new ComboBox { Location = new Point(184, y), Size = new Size(180, 23), DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbProfile.SelectedIndexChanged += delegate { ShowProfile(); };
+            page.Controls.Add(cmbProfile);
+            btnDeleteProfile = new Button { Text = "Supprimer", Location = new Point(372, y - 1), Size = new Size(80, 25) };
+            btnDeleteProfile.Click += delegate { DeleteProfile(); };
+            page.Controls.Add(btnDeleteProfile);
+            y += 40;
+
+            numX = PositionField(page, "Gauche / droite", "cm", "− gauche, + droite", y, -300, 300, "x_cm");
+            y += 32;
+            numY = PositionField(page, "Hauteur", "cm", "0 = hauteur des yeux", y, -300, 300, "y_cm");
+            y += 32;
+            numDistance = PositionField(page, "Distance", "cm", "devant toi", y, -300, 300, "distance_cm");
+            y += 32;
+            numYaw = PositionField(page, "Rotation", "°", "+ tourné vers la gauche", y, -180, 180, "rotation_deg");
+            y += 32;
+            numPitch = PositionField(page, "Inclinaison", "°", "− face tournée vers le haut", y, -90, 90, "inclinaison_deg");
+            y += 40;
+
+            var reset = new Button { Text = "Remettre la position de départ", Location = new Point(184, y), Size = new Size(210, 27) };
+            reset.Click += delegate
+            {
+                var profile = cmbProfile.SelectedItem as Profile;
+                if (profile == null) return;
+                Mutate(delegate (IniFile file) { Settings.WritePosition(file, profile.Section, new PanelPosition()); });
+            };
+            page.Controls.Add(reset);
+            y += 46;
+
+            Caption(page, "Touche « poser ici »", y);
+            keyPlace = new HotkeyBox { Location = new Point(184, y), Size = new Size(130, 23) };
+            keyPlace.HotkeyChanged += delegate { Change(Settings.General, "touche_placer", keyPlace.Hotkey); };
+            page.Controls.Add(keyPlace);
+            Hint(page, "clique, puis appuie", 322, y, 140);
+            y += 40;
+
+            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 130), ForeColor = SystemColors.GrayText };
+            page.Controls.Add(lblPlaceHelp);
+            return page;
+        }
+
+        private TabPage BuildProgramTab()
+        {
+            var page = new TabPage("Programme") { UseVisualStyleBackColor = true };
+            int y = 16;
+
+            lblVersion = new Label { Location = new Point(16, y), Size = new Size(436, 20) };
+            page.Controls.Add(lblVersion);
+            y += 24;
+            lblLayer = new Label { Location = new Point(16, y), Size = new Size(436, 20) };
+            page.Controls.Add(lblLayer);
+            y += 36;
+
+            btnCheck = new Button { Text = "Vérifier les mises à jour", Location = new Point(16, y), Size = new Size(190, 30) };
+            btnCheck.Click += delegate { CheckForUpdates(true); };
+            page.Controls.Add(btnCheck);
+            lblUpdate = new Label { Location = new Point(214, y + 7), Size = new Size(240, 20), ForeColor = SystemColors.GrayText };
+            page.Controls.Add(lblUpdate);
+            y += 42;
+
+            chkAutoUpdate = new CheckBox { Text = "Vérifier à chaque ouverture du programme", Location = new Point(16, y), Size = new Size(400, 22) };
+            chkAutoUpdate.CheckedChanged += delegate { Change(Settings.Program, "maj_auto", chkAutoUpdate.Checked ? "1" : "0"); };
+            page.Controls.Add(chkAutoUpdate);
+            y += 26;
+            chkTestBuilds = new CheckBox { Text = "Recevoir aussi les versions de test", Location = new Point(16, y), Size = new Size(400, 22) };
+            chkTestBuilds.CheckedChanged += delegate { Change(Settings.Program, "versions_test", chkTestBuilds.Checked ? "1" : "0"); };
+            page.Controls.Add(chkTestBuilds);
+            y += 44;
+
+            var repair = new Button { Text = "Réparer l'installation", Location = new Point(16, y), Size = new Size(190, 30) };
+            repair.Click += delegate
+            {
+                string error = Installer.Install();
+                RefreshState();
+                SetStatus(error ?? "Installation vérifiée : tout est en place.");
+            };
+            page.Controls.Add(repair);
+            var uninstall = new Button { Text = "Désinstaller hourVR", Location = new Point(214, y), Size = new Size(190, 30) };
+            uninstall.Click += delegate { Uninstall(); };
+            page.Controls.Add(uninstall);
+            y += 48;
+
+            var folder = new LinkLabel { Text = "Ouvrir le dossier de hourVR (réglages, journal)", Location = new Point(16, y), AutoSize = true };
+            folder.LinkClicked += delegate { Open(Installer.InstallDir); };
+            page.Controls.Add(folder);
+            y += 26;
+            var project = new LinkLabel { Text = "Page du projet sur GitHub", Location = new Point(16, y), AutoSize = true };
+            project.LinkClicked += delegate { Open(Updater.ProjectUrl); };
+            page.Controls.Add(project);
+            y += 40;
+
+            page.Controls.Add(new Label
+            {
+                Location = new Point(16, y),
+                Size = new Size(436, 120),
+                ForeColor = SystemColors.GrayText,
+                Text = "L'overlay se charge tout seul avec chaque jeu OpenXR : ce programme n'a pas besoin de rester ouvert.\r\n\r\n"
+                     + "Les réglages changés ici s'appliquent tout de suite, même pendant que le jeu tourne. "
+                     + "Une mise à jour de l'overlay prend effet au prochain lancement du jeu.",
+            });
+            return page;
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // Settings file
+        // -----------------------------------------------------------------------------------------
+
+        private long Stamp()
+        {
+            try
+            {
+                var info = new FileInfo(iniPath);
+                return info.Exists ? info.LastWriteTimeUtc.Ticks ^ (info.Length << 44) : 0;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
+
+        /// <summary>Reads the file again, applies one change, saves.</summary>
+        private void Mutate(Action<IniFile> change)
+        {
+            if (loading) return;
+            try
+            {
+                IniFile fresh = IniFile.Load(iniPath);
+                change(fresh);
+                fresh.Save(iniPath);
+                ini = fresh;
+                iniStamp = Stamp();
+                ShowSettings();
+            }
+            catch (Exception e)
+            {
+                SetStatus("Réglage non enregistré : " + e.Message);
+            }
+        }
+
+        private void Change(string section, string key, string value)
+        {
+            if (loading) return;
+            if (ini.Get(section, key, null) == value) return;
+            Mutate(delegate (IniFile file) { file.Set(section, key, value); });
+        }
+
+        private void Reload()
+        {
+            ini = IniFile.Load(iniPath);
+            iniStamp = Stamp();
+            ShowSettings();
+        }
+
+        /// <summary>Copies the settings into the controls.</summary>
+        private void ShowSettings()
+        {
+            loading = true;
+            try
+            {
+                chkVisible.Checked = ini.GetBool(Settings.General, "visible", true);
+                keyToggle.Hotkey = ini.Get(Settings.General, "touche_afficher", Settings.DefaultToggleKey);
+                keyPlace.Hotkey = ini.Get(Settings.General, "touche_placer", Settings.DefaultPlaceKey);
+                chkDate.Checked = ini.GetBool(Settings.General, "afficher_date", true);
+                chk24h.Checked = ini.GetBool(Settings.General, "format_24h", true);
+                trkSize.Value = ini.GetInt(Settings.General, "taille", 80, trkSize.Minimum, trkSize.Maximum);
+                lblSize.Text = trkSize.Value + " %";
+                trkBackground.Value = ini.GetInt(Settings.General, "fond_opacite", 60, 0, 100);
+                lblBackground.Text = trkBackground.Value + " %";
+                btnColor.BackColor = Settings.ReadColor(ini);
+                string font = ini.Get(Settings.General, "police", Settings.DefaultFont);
+                if (font.Length == 0) font = Settings.DefaultFont;
+                if (!cmbFont.Items.Contains(font)) cmbFont.Items.Add(font);
+                cmbFont.SelectedItem = font;
+
+                chkAlarm.Checked = ini.GetBool(Settings.Alarm, "active", false);
+                int hour, minute;
+                Settings.ParseTime(ini.Get(Settings.Alarm, "heure", "22:30"), out hour, out minute);
+                DateTime today = DateTime.Today;
+                var alarmTime = new DateTime(today.Year, today.Month, today.Day, hour, minute, 0);
+                if (dtAlarm.Value.Hour != hour || dtAlarm.Value.Minute != minute) dtAlarm.Value = alarmTime;
+                string message = ini.Get(Settings.Alarm, "message", "");
+                if (txtMessage.Text.Trim() != message) txtMessage.Text = message;
+                chkSound.Checked = ini.GetBool(Settings.Alarm, "son", true);
+                chkRepeat.Checked = ini.GetBool(Settings.Alarm, "repeter", false);
+                numRing.Value = ini.GetInt(Settings.Alarm, "duree_s", 60, 5, 600);
+
+                chkAutoUpdate.Checked = ini.GetBool(Settings.Program, "maj_auto", true);
+                chkTestBuilds.Checked = ini.GetBool(Settings.Program, "versions_test", BuildInfo.Channel != "stable");
+
+                // Positions: one for all games, plus one per game placed with the key in the headset.
+                var selected = cmbProfile.SelectedItem as Profile;
+                string wanted = selected != null ? selected.Section : Settings.DefaultPosition;
+                cmbProfile.Items.Clear();
+                cmbProfile.Items.Add(new Profile { Section = Settings.DefaultPosition, Label = "Tous les jeux" });
+                foreach (string section in ini.SectionNames())
+                {
+                    if (section.StartsWith(Settings.GamePositionPrefix, StringComparison.Ordinal) && section.Length > Settings.GamePositionPrefix.Length)
+                        cmbProfile.Items.Add(new Profile { Section = section, Label = section.Substring(Settings.GamePositionPrefix.Length) });
+                }
+                int index = 0;
+                for (int i = 0; i < cmbProfile.Items.Count; i++)
+                    if (((Profile)cmbProfile.Items[i]).Section == wanted) index = i;
+                cmbProfile.SelectedIndex = index;
+                ShowProfileValues();
+
+                string toggle = keyToggle.Hotkey.Length == 0 ? "la touche choisie" : keyToggle.Hotkey.Replace("+", " + ");
+                string place = keyPlace.Hotkey.Length == 0 ? "la touche choisie" : keyPlace.Hotkey.Replace("+", " + ");
+                lblAlarmHelp.Text = "Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.\r\n\r\n"
+                                  + "Quand elle sonne, un message rouge passe devant tes yeux, où que tu regardes. "
+                                  + toggle + " l'arrête ; sinon elle s'arrête seule après la durée choisie.";
+                lblPlaceHelp.Text = "Le plus simple, dans le jeu : regarde l'endroit où tu veux l'heure, puis appuie sur " + place + ". "
+                                  + "L'heure se pose là, tournée vers toi, et ce réglage est gardé pour ce jeu (il apparaît dans la liste ci-dessus).\r\n\r\n"
+                                  + "Les valeurs se comptent depuis ta position assise au moment du recentrage du casque. "
+                                  + "Elles s'appliquent tout de suite : tu peux les ajuster casque sur la tête.";
+            }
+            finally
+            {
+                loading = false;
+            }
+            UpdatePreview();
+        }
+
+        private void ShowProfile()
+        {
+            if (loading) return;
+            loading = true;
+            try { ShowProfileValues(); }
+            finally { loading = false; }
+        }
+
+        private void ShowProfileValues()
+        {
+            var profile = cmbProfile.SelectedItem as Profile;
+            if (profile == null) return;
+            PanelPosition p = Settings.ReadPosition(ini, profile.Section);
+            numX.Value = Clamp(numX, p.X);
+            numY.Value = Clamp(numY, p.Y);
+            numDistance.Value = Clamp(numDistance, p.Distance);
+            numYaw.Value = Clamp(numYaw, p.Yaw);
+            numPitch.Value = Clamp(numPitch, p.Pitch);
+            btnDeleteProfile.Enabled = profile.Section != Settings.DefaultPosition;
+        }
+
+        private static decimal Clamp(NumericUpDown field, double value)
+        {
+            decimal v = (decimal)Math.Round(value, 1);
+            return Math.Max(field.Minimum, Math.Min(field.Maximum, v));
+        }
+
+        private void DeleteProfile()
+        {
+            var profile = cmbProfile.SelectedItem as Profile;
+            if (profile == null || profile.Section == Settings.DefaultPosition) return;
+            string question = "Supprimer la position propre à « " + profile.Label + " » ?\r\nCe jeu utilisera la position « Tous les jeux ».";
+            if (MessageBox.Show(this, question, "hourVR", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            cmbProfile.SelectedIndex = 0;
+            Mutate(delegate (IniFile file) { file.RemoveSection(profile.Section); });
+        }
+
+        private void SetColor(Color color)
+        {
+            btnColor.BackColor = color;
+            Change(Settings.General, "couleur", Settings.FormatColor(color));
+        }
+
+        private void AlarmIn(int minutes)
+        {
+            DateTime when = DateTime.Now.AddMinutes(minutes);
+            if (when.Second > 0) when = when.AddMinutes(1); // the alarm rings at second 0: never early
+            string text = when.ToString("HH:mm", CultureInfo.InvariantCulture);
+            Mutate(delegate (IniFile file)
+            {
+                file.Set(Settings.Alarm, "heure", text);
+                file.Set(Settings.Alarm, "active", "1");
+            });
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // Live parts
+        // -----------------------------------------------------------------------------------------
+
+        private TimeSpan UntilAlarm()
+        {
+            int hour, minute;
+            Settings.ParseTime(ini.Get(Settings.Alarm, "heure", "22:30"), out hour, out minute);
+            DateTime now = DateTime.Now;
+            var next = new DateTime(now.Year, now.Month, now.Day, hour, minute, 0);
+            if (next <= now) next = next.AddDays(1);
+            return next - now;
+        }
+
+        private static string FormatCountdown(TimeSpan span)
+        {
+            int total = (int)Math.Max(0, Math.Floor(span.TotalSeconds));
+            int h = total / 3600, m = (total % 3600) / 60, s = total % 60;
+            return h > 0
+                ? string.Format(CultureInfo.InvariantCulture, "{0}:{1:00}:{2:00}", h, m, s)
+                : string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}", m, s);
+        }
+
+        private void UpdatePreview()
+        {
+            bool alarm = ini.GetBool(Settings.Alarm, "active", false);
+            string alarmTime = ini.Get(Settings.Alarm, "heure", "22:30");
+            string countdown = FormatCountdown(UntilAlarm());
+            lblCountdown.Text = alarm ? "Sonnera dans " + countdown : "Alarme inactive";
+
+            DateTime now = DateTime.Now;
+            preview.Hidden = !ini.GetBool(Settings.General, "visible", true);
+            preview.TimeText = ini.GetBool(Settings.General, "format_24h", true)
+                ? now.ToString("HH:mm", CultureInfo.InvariantCulture)
+                : now.ToString("h:mm tt", CultureInfo.InvariantCulture);
+            preview.DateText = ini.GetBool(Settings.General, "afficher_date", true) ? now.ToString("dddd d MMMM", CultureInfo.CurrentCulture) : "";
+            preview.AlarmText = alarm ? "Alarme " + alarmTime + "   −" + countdown : "";
+            preview.TextColor = Settings.ReadColor(ini);
+            preview.FontName = ini.Get(Settings.General, "police", Settings.DefaultFont);
+            preview.BackgroundOpacity = ini.GetInt(Settings.General, "fond_opacite", 60, 0, 100);
+            preview.Invalidate();
+        }
+
+        private void OnTimer()
+        {
+            // The overlay also writes the file (key pressed in the headset, alarm that has rung).
+            if (Stamp() != iniStamp) Reload();
+            else UpdatePreview();
+        }
+
+        private void RefreshState()
+        {
+            bool registered = Installer.IsLayerRegistered();
+            bool files = File.Exists(Installer.LayerDll) && File.Exists(Installer.LayerJson);
+            bool ok = registered && files;
+            lblState.Text = ok ? "Overlay installé et actif" : "Overlay non installé";
+            lblState.ForeColor = ok ? Color.FromArgb(0, 128, 60) : Color.FromArgb(190, 80, 0);
+            lblVersion.Text = "Version " + BuildInfo.Version + " (build " + BuildInfo.Build + (BuildInfo.Channel == "stable" ? ")" : ", version de test)");
+            lblLayer.Text = ok
+                ? "Overlay déclaré à OpenXR : il se charge avec chaque jeu OpenXR."
+                : "Overlay absent : clique sur « Réparer l'installation ».";
+        }
+
+        private void SetStatus(string text)
+        {
+            lblStatus.Text = text;
+        }
+
+        private static void Open(string target)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // Updates and uninstall
+        // -----------------------------------------------------------------------------------------
+
+        private void CheckForUpdates(bool askedByUser)
+        {
+            if (busy) return;
+            busy = true;
+            btnCheck.Enabled = false;
+            lblUpdate.Text = "Recherche…";
+            bool includeTest = chkTestBuilds.Checked;
+            Task.Run(delegate
+            {
+                UpdateInfo found = null;
+                string error = null;
+                try
+                {
+                    found = Updater.Check(includeTest);
+                }
+                catch (Exception e)
+                {
+                    error = e.Message;
+                }
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate { UpdateChecked(found, error, askedByUser); });
+                }
+                catch (InvalidOperationException)
+                {
+                    // the window was closed meanwhile
+                }
+            });
+        }
+
+        private void UpdateChecked(UpdateInfo found, string error, bool askedByUser)
+        {
+            busy = false;
+            btnCheck.Enabled = true;
+            pendingUpdate = found;
+            if (error != null)
+            {
+                lblUpdate.Text = "Vérification impossible";
+                if (askedByUser) SetStatus("GitHub n'a pas répondu : " + error);
+                return;
+            }
+            if (found == null)
+            {
+                lblUpdate.Text = "hourVR est à jour";
+                btnUpdate.Visible = false;
+                return;
+            }
+            lblUpdate.Text = "Version " + found.Label;
+            btnUpdate.Text = "Mettre à jour (" + found.Version + ")";
+            btnUpdate.Visible = true;
+            if (askedByUser) ApplyUpdate();
+        }
+
+        private void ApplyUpdate()
+        {
+            UpdateInfo update = pendingUpdate;
+            if (update == null || busy) return;
+            string question = "Installer la version " + update.Label + " ?\r\n\r\nLe programme se relance tout seul. "
+                            + "Si un jeu tourne, l'overlay sera à jour à son prochain lancement.";
+            if (MessageBox.Show(this, question, "hourVR", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            busy = true;
+            btnUpdate.Enabled = false;
+            btnCheck.Enabled = false;
+            SetStatus("Téléchargement de la version " + update.Version + "…");
+            Task.Run(delegate
+            {
+                string error;
+                try
+                {
+                    error = Updater.Apply(update);
+                }
+                catch (Exception e)
+                {
+                    error = e.Message;
+                }
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        busy = false;
+                        if (error == null)
+                        {
+                            Close(); // the new program is starting
+                            return;
+                        }
+                        btnUpdate.Enabled = true;
+                        btnCheck.Enabled = true;
+                        SetStatus(error);
+                    });
+                }
+                catch (InvalidOperationException)
+                {
+                }
+            });
+        }
+
+        private void Uninstall()
+        {
+            const string question = "Désinstaller hourVR ?\r\n\r\nL'heure ne s'affichera plus dans les jeux.";
+            if (MessageBox.Show(this, question, "hourVR", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            const string keep = "Garder tes réglages (positions, alarme, couleur) pour une prochaine installation ?";
+            DialogResult answer = MessageBox.Show(this, keep, "hourVR", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (answer == DialogResult.Cancel) return;
+            string error = Installer.Uninstall(answer == DialogResult.Yes);
+            if (error != null)
+            {
+                SetStatus(error);
+                RefreshState();
+                return;
+            }
+            timer.Stop();
+            MessageBox.Show(this, "hourVR est désinstallé.", "hourVR", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            Close();
+        }
+    }
+}

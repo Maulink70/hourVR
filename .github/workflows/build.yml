@@ -1,0 +1,121 @@
+name: build
+
+# Every push builds the overlay and the program, runs the tests, and publishes the result:
+#   - on main: a normal release (what "Vérifier les mises à jour" installs)
+#   - on any other branch: the rolling test release "dev"
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $build = $env:GITHUB_RUN_NUMBER
+          $channel = if ($env:GITHUB_REF -eq 'refs/heads/main') { 'stable' } else { 'dev' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "build=$build" >> $env:GITHUB_OUTPUT
+          "channel=$channel" >> $env:GITHUB_OUTPUT
+          $code = @"
+          namespace HourVR
+          {
+              internal static class BuildInfo
+              {
+                  public static readonly string Version = "$version";
+                  public static readonly int Build = $build;
+                  public static readonly string Channel = "$channel";
+              }
+          }
+          "@
+          Set-Content -Path app/BuildInfo.cs -Value $code -Encoding utf8
+          Write-Host "hourVR $version build $build ($channel)"
+
+      - name: Build the overlay
+        shell: pwsh
+        run: |
+          cmake -S . -B build -A x64 "-DHOURVR_VERSION=${{ steps.v.outputs.version }}-b${{ steps.v.outputs.build }}"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+          $code = $LASTEXITCODE
+          if (Test-Path build/Release/hourVR.log) { Write-Host '--- hourVR.log ---'; Get-Content build/Release/hourVR.log }
+          exit $code
+
+      - name: Build the program
+        shell: pwsh
+        run: |
+          $dll = (Resolve-Path build/Release/XR_APILAYER_MAULINK_hourvr.dll).Path
+          dotnet build app/hourVR.csproj -c Release -o out --nologo `
+            "-p:Version=${{ steps.v.outputs.version }}" `
+            "-p:FileVersion=${{ steps.v.outputs.version }}.${{ steps.v.outputs.build }}" `
+            "-p:LayerDll=$dll"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $p = Start-Process -FilePath out/hourVR.exe -ArgumentList '--selftest' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "hourVR.exe --selftest returned $($p.ExitCode)"; exit 1 }
+          $sha = (Get-FileHash out/hourVR.exe -Algorithm SHA256).Hash.ToLower()
+          $lines = @(
+            "version=${{ steps.v.outputs.version }}",
+            "build=${{ steps.v.outputs.build }}",
+            "channel=${{ steps.v.outputs.channel }}",
+            "sha256=$sha",
+            "commit=$env:GITHUB_SHA"
+          )
+          Set-Content -Path out/version.txt -Value $lines -Encoding ascii
+          Get-Content out/version.txt
+
+      - name: Keep the files of this run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hourVR
+          if-no-files-found: ignore
+          path: |
+            out/hourVR.exe
+            out/version.txt
+            build/captures/*.png
+            build/Release/hourVR.log
+
+      - name: Publish
+        shell: pwsh
+        run: |
+          $version = '${{ steps.v.outputs.version }}'
+          $build = '${{ steps.v.outputs.build }}'
+          $captures = @(Get-ChildItem build/captures/*.png -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          if ('${{ steps.v.outputs.channel }}' -eq 'stable') {
+            $tag = "v$version"
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { $tag = "v$version.$build" }
+            gh release create $tag out/hourVR.exe out/version.txt --target $env:GITHUB_SHA --latest `
+              --title "hourVR $version (build $build)" `
+              --notes "Télécharge hourVR.exe et lance-le. Les mises à jour suivantes se font depuis le programme."
+          } else {
+            gh release delete dev --cleanup-tag --yes *> $null
+            Start-Sleep -Seconds 3
+            gh release create dev out/hourVR.exe out/version.txt @captures --target $env:GITHUB_SHA --prerelease `
+              --title "hourVR $version - version de test (build $build)" `
+              --notes "Version de test construite automatiquement depuis la branche $env:GITHUB_REF_NAME. Les images jointes viennent des tests automatiques."
+          }
+          exit $LASTEXITCODE

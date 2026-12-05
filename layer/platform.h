@@ -1,0 +1,76 @@
+// hourVR - Windows helpers: files next to the DLL, log, clock, keyboard, sound.
+#pragma once
+
+#include "core.h"
+
+#include <string>
+
+namespace hourvr {
+
+// Minimal COM smart pointer (keeps the build independent of WRL/ATL).
+template <typename T> class ComPtr {
+  public:
+    ComPtr() = default;
+    ComPtr(const ComPtr& o) : m_p(o.m_p) {
+        if (m_p) m_p->AddRef();
+    }
+    ComPtr& operator=(const ComPtr& o) {
+        if (this != &o) {
+            reset();
+            m_p = o.m_p;
+            if (m_p) m_p->AddRef();
+        }
+        return *this;
+    }
+    ~ComPtr() { reset(); }
+    void reset() {
+        if (m_p) {
+            m_p->Release();
+            m_p = nullptr;
+        }
+    }
+    void attachAddRef(T* p) {
+        reset();
+        m_p = p;
+        if (m_p) m_p->AddRef();
+    }
+    T* get() const { return m_p; }
+    T* operator->() const { return m_p; }
+    T** put() {
+        reset();
+        return &m_p;
+    }
+    explicit operator bool() const { return m_p != nullptr; }
+
+  private:
+    T* m_p = nullptr;
+};
+
+void setModuleHandle(void* hModule);
+std::wstring dataDir();      // directory of the DLL, with a trailing backslash
+std::wstring configPath();   // <dataDir>hourVR.ini
+std::string gameName();      // lower-case exe name of the current process
+
+std::wstring widen(const std::string& utf8);
+std::string narrow(const std::wstring& wide);
+
+void logf(const char* fmt, ...);
+
+// Config file. "stamp" identifies a version of the file (size + write time), 0 when missing.
+uint64_t fileStamp(const std::wstring& path);
+bool readFile(const std::wstring& path, std::string& out);
+bool writeFileAtomic(const std::wstring& path, const std::string& data);
+
+// Clock (real, or fixed by the test hook).
+WallTime nowWall();
+void setTestTime(const char* text); // "" or null: back to the real clock
+std::wstring formatDate(const WallTime& t, const std::string& lang);
+std::string systemLocale();
+
+// Keyboard (real, or simulated by the test hook).
+bool isKeyDown(int vk);
+void setTestKeys(const int* vks, int count); // count < 0: back to the real keyboard
+
+void playAlarmSound();
+
+} // namespace hourvr

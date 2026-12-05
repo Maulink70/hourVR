@@ -1,0 +1,694 @@
+// hourVR - OpenXR API layer that adds a clock panel (and an alarm banner) to any OpenXR game.
+//
+// The layer sits between the game and the OpenXR runtime. It only watches xrCreateSession /
+// xrDestroySession and appends up to two quad layers in xrEndFrame. If anything goes wrong it
+// steps aside and the game's frames go through untouched.
+
+#include "core.h"
+#include "gfx.h"
+#include "platform.h"
+#include "render.h"
+
+#include <openxr/openxr_loader_negotiation.h>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <mutex>
+#include <thread>
+
+#ifndef HOURVR_VERSION
+#define HOURVR_VERSION "dev"
+#endif
+
+using namespace hourvr;
+
+namespace {
+
+const char* const kLayerName = "XR_APILAYER_MAULINK_hourvr";
+const double kPanelMetersPerPixel = 0.30 / 1024.0; // at "taille=100"
+const double kBannerWidthMeters = 0.55;
+const double kPi = 3.14159265358979323846;
+
+using Clock = std::chrono::steady_clock;
+
+// Functions of the next element in the chain (another layer, or the runtime).
+struct Next {
+    PFN_xrGetInstanceProcAddr GetInstanceProcAddr = nullptr;
+    PFN_xrDestroyInstance DestroyInstance = nullptr;
+    PFN_xrCreateSession CreateSession = nullptr;
+    PFN_xrDestroySession DestroySession = nullptr;
+    PFN_xrEndFrame EndFrame = nullptr;
+    PFN_xrCreateReferenceSpace CreateReferenceSpace = nullptr;
+    PFN_xrDestroySpace DestroySpace = nullptr;
+    PFN_xrLocateSpace LocateSpace = nullptr;
+    PFN_xrEnumerateSwapchainFormats EnumerateSwapchainFormats = nullptr;
+    PFN_xrCreateSwapchain CreateSwapchain = nullptr;
+    PFN_xrDestroySwapchain DestroySwapchain = nullptr;
+    PFN_xrEnumerateSwapchainImages EnumerateSwapchainImages = nullptr;
+    PFN_xrAcquireSwapchainImage AcquireSwapchainImage = nullptr;
+    PFN_xrWaitSwapchainImage WaitSwapchainImage = nullptr;
+    PFN_xrReleaseSwapchainImage ReleaseSwapchainImage = nullptr;
+    bool complete = false;
+};
+
+Next g_next;
+XrInstance g_instance = XR_NULL_HANDLE;
+
+// ---------------------------------------------------------------------------------------------
+// The overlay of one session
+// ---------------------------------------------------------------------------------------------
+class Overlay {
+  public:
+    void onSessionCreated(XrSession session, const XrSessionCreateInfo* createInfo);
+    void onSessionDestroyed(XrSession session);
+    void shutdown();
+    // Adds our quads after the game's layers. Returns true when something was added.
+    bool buildLayers(XrSession session, const XrFrameEndInfo* info, std::vector<const XrCompositionLayerBaseHeader*>& layers);
+    void disable(const char* why);
+
+  private:
+    struct Chain {
+        XrSwapchain handle = XR_NULL_HANDLE;
+        std::vector<void*> images;
+        bool hasContent = false;
+        int usedX = 0, usedY = 0, usedW = 0, usedH = 0;
+    };
+    // What the frame thread needs, refreshed by the worker.
+    struct FrameState {
+        bool visible = false;
+        bool ringing = false;
+        Clock::time_point ringStart{};
+        Position pos;
+        int sizePercent = 80;
+        Hotkey keyToggle, keyPlace;
+    };
+    struct Requests {
+        bool toggle = false;
+        bool ack = false;
+        bool place = false;
+        Position placePos;
+        bool republish = false;
+    };
+
+    bool initResources();
+    bool createChain(Chain& chain, int64_t format, int width, int height);
+    void releaseResources();
+    bool uploadTo(Chain& chain, const Bitmap& bitmap);
+    void workerMain();
+
+    std::mutex m_frameMutex; // session resources, used from the game's frame thread
+    XrSession m_session = XR_NULL_HANDLE;
+    std::unique_ptr<Gfx> m_gfx;
+    bool m_initTried = false;
+    bool m_ok = false;
+    XrSpace m_local = XR_NULL_HANDLE, m_view = XR_NULL_HANDLE;
+    Chain m_panel, m_banner;
+    XrCompositionLayerQuad m_quadPanel{}, m_quadBanner{};
+    Bitmap m_stage;
+    HotkeyTrigger m_trigToggle, m_trigPlace;
+    PixelFormat m_pixelFormat;
+
+    std::thread m_worker;
+    std::atomic<bool> m_stop{false};
+
+    std::mutex m_sharedMutex; // everything below is shared with the worker
+    FrameState m_frame;
+    Requests m_requests;
+    Bitmap m_panelBmp, m_bannerBmp;
+    bool m_panelDirty = false, m_bannerDirty = false;
+};
+
+Overlay* g_overlay = nullptr; // created on first use, never destroyed (see DllMain notes)
+
+Overlay& overlay() {
+    if (!g_overlay) g_overlay = new Overlay();
+    return *g_overlay;
+}
+
+void Overlay::onSessionCreated(XrSession session, const XrSessionCreateInfo* createInfo) {
+    shutdown(); // a previous session that was never destroyed
+    std::lock_guard<std::mutex> lock(m_frameMutex);
+    for (auto* entry = static_cast<const XrBaseInStructure*>(createInfo->next); entry; entry = entry->next) {
+        if (entry->type == XR_TYPE_GRAPHICS_BINDING_D3D11_KHR) {
+            m_gfx = createGfxD3D11(reinterpret_cast<const XrGraphicsBindingD3D11KHR*>(entry)->device);
+            break;
+        }
+        if (entry->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR) {
+            const auto* binding = reinterpret_cast<const XrGraphicsBindingD3D12KHR*>(entry);
+            m_gfx = createGfxD3D12(binding->device, binding->queue);
+            break;
+        }
+    }
+    if (!m_gfx) {
+        logf("session created with a graphics API other than Direct3D 11/12: overlay inactive");
+        return;
+    }
+    m_session = session;
+    m_initTried = false;
+    m_ok = false;
+    logf("session created (%s)", m_gfx->name());
+}
+
+void Overlay::onSessionDestroyed(XrSession session) {
+    {
+        std::lock_guard<std::mutex> lock(m_frameMutex);
+        if (session != m_session) return;
+    }
+    shutdown();
+}
+
+void Overlay::shutdown() {
+    m_stop = true;
+    if (m_worker.joinable()) m_worker.join();
+    m_stop = false;
+    std::lock_guard<std::mutex> lock(m_frameMutex);
+    releaseResources();
+    m_gfx.reset();
+    m_session = XR_NULL_HANDLE;
+    m_ok = false;
+}
+
+void Overlay::disable(const char* why) {
+    std::lock_guard<std::mutex> lock(m_frameMutex);
+    if (m_ok) logf("overlay disabled for this session: %s", why);
+    m_ok = false;
+}
+
+bool Overlay::createChain(Chain& chain, int64_t format, int width, int height) {
+    XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    info.format = format;
+    info.sampleCount = 1;
+    info.width = static_cast<uint32_t>(width);
+    info.height = static_cast<uint32_t>(height);
+    info.faceCount = 1;
+    info.arraySize = 1;
+    info.mipCount = 1;
+    if (XR_FAILED(g_next.CreateSwapchain(m_session, &info, &chain.handle))) {
+        chain.handle = XR_NULL_HANDLE;
+        return false;
+    }
+    return m_gfx->enumerateImages(g_next.EnumerateSwapchainImages, chain.handle, chain.images);
+}
+
+bool Overlay::initResources() {
+    XrReferenceSpaceCreateInfo space{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    space.poseInReferenceSpace.orientation.w = 1.0f;
+    space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL; // the seat: fixed in the cockpit
+    if (XR_FAILED(g_next.CreateReferenceSpace(m_session, &space, &m_local))) {
+        logf("init failed: LOCAL space");
+        return false;
+    }
+    space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW; // the head: for the alarm banner
+    if (XR_FAILED(g_next.CreateReferenceSpace(m_session, &space, &m_view))) {
+        logf("init failed: VIEW space");
+        return false;
+    }
+
+    uint32_t count = 0;
+    if (XR_FAILED(g_next.EnumerateSwapchainFormats(m_session, 0, &count, nullptr)) || count == 0) {
+        logf("init failed: swapchain formats");
+        return false;
+    }
+    std::vector<int64_t> formats(count);
+    if (XR_FAILED(g_next.EnumerateSwapchainFormats(m_session, count, &count, formats.data()))) return false;
+    formats.resize(count);
+    const int64_t format = pickSwapchainFormat(formats, m_pixelFormat);
+    if (format == 0) {
+        logf("init failed: no 8-bit RGBA swapchain format offered");
+        return false;
+    }
+    if (!createChain(m_panel, format, kPanelWidth, kPanelHeight) || !createChain(m_banner, format, kBannerWidth, kBannerHeight)) {
+        logf("init failed: swapchain creation");
+        return false;
+    }
+    logf("overlay ready (format %d, %s)", static_cast<int>(format), m_pixelFormat.srgb ? "sRGB" : "linear");
+    return true;
+}
+
+void Overlay::releaseResources() {
+    for (Chain* chain : {&m_panel, &m_banner}) {
+        if (chain->handle != XR_NULL_HANDLE) g_next.DestroySwapchain(chain->handle);
+        *chain = Chain();
+    }
+    if (m_local != XR_NULL_HANDLE) g_next.DestroySpace(m_local);
+    if (m_view != XR_NULL_HANDLE) g_next.DestroySpace(m_view);
+    m_local = m_view = XR_NULL_HANDLE;
+}
+
+bool Overlay::uploadTo(Chain& chain, const Bitmap& bitmap) {
+    XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    uint32_t index = 0;
+    if (XR_FAILED(g_next.AcquireSwapchainImage(chain.handle, &acquire, &index))) return false;
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = XR_INFINITE_DURATION;
+    bool ok = XR_SUCCEEDED(g_next.WaitSwapchainImage(chain.handle, &wait));
+    ok = ok && index < chain.images.size() && m_gfx->upload(chain.images[index], bitmap);
+    XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    if (XR_FAILED(g_next.ReleaseSwapchainImage(chain.handle, &release))) ok = false;
+    chain.hasContent = ok;
+    if (ok) {
+        chain.usedX = bitmap.usedX;
+        chain.usedY = bitmap.usedY;
+        chain.usedW = bitmap.usedW;
+        chain.usedH = bitmap.usedH;
+    }
+    return ok;
+}
+
+bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::vector<const XrCompositionLayerBaseHeader*>& layers) {
+    std::lock_guard<std::mutex> lock(m_frameMutex);
+    if (session != m_session || !m_gfx) return false;
+    if (!m_initTried) {
+        m_initTried = true;
+        m_ok = initResources();
+        if (m_ok) {
+            m_stop = false;
+            m_worker = std::thread([this] { workerMain(); });
+        } else {
+            releaseResources();
+        }
+    }
+    if (!m_ok) return false;
+
+    // New drawings from the worker: at most one upload per frame.
+    FrameState fs;
+    Chain* target = nullptr;
+    const bool canUpload = m_gfx->ready();
+    {
+        std::lock_guard<std::mutex> shared(m_sharedMutex);
+        fs = m_frame;
+        if (canUpload && m_panelDirty) {
+            std::swap(m_stage, m_panelBmp);
+            m_panelDirty = false;
+            target = &m_panel;
+        } else if (canUpload && m_bannerDirty) {
+            std::swap(m_stage, m_bannerBmp);
+            m_bannerDirty = false;
+            target = &m_banner;
+        }
+    }
+    if (target && !uploadTo(*target, m_stage)) {
+        logf("upload failed, will retry");
+        std::lock_guard<std::mutex> shared(m_sharedMutex);
+        m_requests.republish = true;
+    }
+
+    // Keyboard.
+    if (m_trigToggle.poll(fs.keyToggle, isKeyDown)) {
+        std::lock_guard<std::mutex> shared(m_sharedMutex);
+        if (fs.ringing)
+            m_requests.ack = true; // the key first silences a ringing alarm
+        else
+            m_requests.toggle = true;
+    }
+    if (m_trigPlace.poll(fs.keyPlace, isKeyDown)) {
+        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+        const XrSpaceLocationFlags needed = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+        if (XR_SUCCEEDED(g_next.LocateSpace(m_view, m_local, info->displayTime, &loc)) && (loc.locationFlags & needed) == needed) {
+            Pose head;
+            head.q = {loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w};
+            head.p = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
+            // Keep the panel as far away as it is now.
+            double dist = std::sqrt(fs.pos.xCm * fs.pos.xCm + fs.pos.yCm * fs.pos.yCm + fs.pos.distCm * fs.pos.distCm);
+            dist = std::max(30.0, std::min(300.0, dist));
+            std::lock_guard<std::mutex> shared(m_sharedMutex);
+            m_requests.place = true;
+            m_requests.placePos = positionFromHead(head, dist);
+        }
+    }
+
+    bool added = false;
+    if (fs.visible && m_panel.hasContent) {
+        const Pose pose = poseFromPosition(fs.pos);
+        const double mpp = kPanelMetersPerPixel * fs.sizePercent / 100.0;
+        XrCompositionLayerQuad& q = m_quadPanel;
+        q = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        q.space = m_local;
+        q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        q.subImage.swapchain = m_panel.handle;
+        q.subImage.imageRect.offset = {m_panel.usedX, m_panel.usedY};
+        q.subImage.imageRect.extent = {m_panel.usedW, m_panel.usedH};
+        q.pose.orientation = {static_cast<float>(pose.q.x), static_cast<float>(pose.q.y), static_cast<float>(pose.q.z),
+                              static_cast<float>(pose.q.w)};
+        q.pose.position = {static_cast<float>(pose.p.x), static_cast<float>(pose.p.y), static_cast<float>(pose.p.z)};
+        q.size = {static_cast<float>(m_panel.usedW * mpp), static_cast<float>(m_panel.usedH * mpp)};
+        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q));
+        added = true;
+    }
+    if (fs.ringing && m_banner.hasContent && m_banner.usedW > 0) {
+        // In front of the eyes, swaying from side to side so it cannot be missed.
+        const double t = std::chrono::duration<double>(Clock::now() - fs.ringStart).count();
+        const double mpp = kBannerWidthMeters / m_banner.usedW;
+        XrCompositionLayerQuad& q = m_quadBanner;
+        q = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+        q.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+        q.space = m_view;
+        q.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        q.subImage.swapchain = m_banner.handle;
+        q.subImage.imageRect.offset = {m_banner.usedX, m_banner.usedY};
+        q.subImage.imageRect.extent = {m_banner.usedW, m_banner.usedH};
+        q.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
+        q.pose.position = {static_cast<float>(0.12 * std::sin(2.0 * kPi * 0.5 * t)),
+                           static_cast<float>(-0.10 + 0.02 * std::sin(2.0 * kPi * 1.0 * t)), -1.1f};
+        q.size = {static_cast<float>(m_banner.usedW * mpp), static_cast<float>(m_banner.usedH * mpp)};
+        layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q));
+        added = true;
+    }
+    return added;
+}
+
+// Background thread: reads the settings, runs the alarm, draws the bitmaps. Nothing here can
+// slow the game's frame down.
+void Overlay::workerMain() {
+    const std::wstring path = configPath();
+    const std::string game = gameName();
+    const std::string sysLocale = systemLocale();
+
+    Config cfg;
+    uint64_t stamp = ~0ull;
+    Clock::time_point lastCheck{};
+    bool first = true;
+
+    // Reads the file again, applies a change, saves it, and reloads the settings from the result.
+    auto persist = [&](const std::function<void(Ini&)>& change) {
+        Ini ini;
+        std::string text;
+        if (readFile(path, text))
+            ini.parse(text);
+        else
+            cfg.store(ini); // no file yet: start from the full set of settings
+        change(ini);
+        if (!writeFileAtomic(path, ini.serialize())) logf("could not save %s", narrow(path).c_str());
+        cfg.load(ini);
+        stamp = fileStamp(path);
+    };
+
+    Alarm alarm;
+    struct AlarmCfg {
+        bool enabled;
+        int hour, minute;
+        bool repeat;
+        int ring;
+        bool operator==(const AlarmCfg& o) const {
+            return enabled == o.enabled && hour == o.hour && minute == o.minute && repeat == o.repeat && ring == o.ring;
+        }
+    };
+    AlarmCfg appliedAlarm{false, -1, -1, false, 0};
+    bool ringing = false;
+    Clock::time_point ringStart{}, lastSound{};
+    int ringHour = 0, ringMinute = 0;
+
+    PanelContent lastPanel;
+    bool panelDrawn = false;
+
+    while (!m_stop) {
+        const Clock::time_point tick = Clock::now();
+        if (first || tick - lastCheck > std::chrono::milliseconds(400)) {
+            lastCheck = tick;
+            const uint64_t s = fileStamp(path);
+            if (s != stamp) {
+                stamp = s;
+                Ini ini;
+                std::string text;
+                if (readFile(path, text)) ini.parse(text);
+                cfg.load(ini);
+                if (first) logf("hourVR %s, settings loaded (%s)", HOURVR_VERSION, s ? "file" : "defaults");
+            }
+            first = false;
+        }
+
+        Requests req;
+        {
+            std::lock_guard<std::mutex> shared(m_sharedMutex);
+            req = m_requests;
+            m_requests = Requests();
+        }
+        if (req.toggle) {
+            const bool visible = !cfg.visible;
+            persist([&](Ini& ini) { ini.set("general", "visible", visible ? "1" : "0"); });
+        }
+        if (req.place) {
+            persist([&](Ini& ini) {
+                storePosition(ini, game, req.placePos);
+                ini.set("general", "visible", "1"); // placing the panel also shows it
+            });
+            logf("panel placed: x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f", req.placePos.xCm, req.placePos.yCm, req.placePos.distCm,
+                 req.placePos.yawDeg, req.placePos.pitchDeg);
+        }
+        if (req.ack) alarm.acknowledge();
+        if (req.republish) panelDrawn = false;
+
+        // Alarm.
+        const WallTime wall = nowWall();
+        const int64_t now = toSeconds(wall);
+        const AlarmCfg wanted{cfg.alarmEnabled, cfg.alarmHour, cfg.alarmMinute, cfg.alarmRepeat, cfg.alarmRingSeconds};
+        if (!(wanted == appliedAlarm)) {
+            alarm.configure(wanted.enabled, wanted.hour, wanted.minute, wanted.repeat, wanted.ring, now);
+            appliedAlarm = wanted;
+        }
+        const std::string lang = resolveLanguage(cfg.language, sysLocale);
+        const Alarm::Event ev = alarm.tick(now);
+        if (ev == Alarm::Event::Started) {
+            ringing = true;
+            ringStart = tick;
+            lastSound = Clock::time_point{};
+            ringHour = alarm.hour();
+            ringMinute = alarm.minute();
+            Bitmap banner;
+            if (renderBanner(widen(bannerText(lang, ringHour, ringMinute, cfg.alarmMessage)), widen(cfg.font), m_pixelFormat, banner)) {
+                std::lock_guard<std::mutex> shared(m_sharedMutex);
+                m_bannerBmp = std::move(banner);
+                m_bannerDirty = true;
+            }
+            logf("alarm %02d:%02d rings", ringHour, ringMinute);
+        } else if (ev == Alarm::Event::Stopped) {
+            ringing = false;
+        }
+        if (alarm.takeDisableRequest()) {
+            // An alarm that rings once switches itself off in the settings.
+            persist([&](Ini& ini) { ini.set("alarme", "active", "0"); });
+            appliedAlarm.enabled = false;
+        }
+        if (ringing && cfg.alarmSound && tick - lastSound > std::chrono::seconds(3)) {
+            lastSound = tick;
+            playAlarmSound();
+        }
+
+        // Panel.
+        PanelContent content;
+        content.time = widen(formatClock(wall, cfg.format24h));
+        if (cfg.showDate) content.date = formatDate(wall, cfg.language);
+        if (ringing) {
+            char hm[16];
+            std::snprintf(hm, sizeof(hm), " %02d:%02d", ringHour, ringMinute);
+            content.alarm = widen(alarmLabel(lang) + hm);
+            content.alarmRed = true;
+        } else if (alarm.enabled()) {
+            content.alarm = widen(alarmLine(lang, alarm.hour(), alarm.minute(), alarm.secondsRemaining(now)));
+        }
+        content.textColor = cfg.textColor;
+        content.bgOpacity = cfg.bgOpacity;
+        content.font = widen(cfg.font);
+        if (!panelDrawn || !(content == lastPanel)) {
+            Bitmap panel;
+            if (renderPanel(content, m_pixelFormat, panel)) {
+                std::lock_guard<std::mutex> shared(m_sharedMutex);
+                m_panelBmp = std::move(panel);
+                m_panelDirty = true;
+            }
+            lastPanel = content;
+            panelDrawn = true;
+        }
+
+        {
+            std::lock_guard<std::mutex> shared(m_sharedMutex);
+            m_frame.visible = cfg.visible;
+            m_frame.ringing = ringing;
+            m_frame.ringStart = ringStart;
+            m_frame.pos = cfg.positionFor(game);
+            m_frame.sizePercent = cfg.sizePercent;
+            m_frame.keyToggle = cfg.keyToggle;
+            m_frame.keyPlace = cfg.keyPlace;
+        }
+
+        for (int i = 0; i < 3 && !m_stop; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hooked OpenXR functions
+// ---------------------------------------------------------------------------------------------
+XrResult XRAPI_CALL hk_xrCreateSession(XrInstance instance, const XrSessionCreateInfo* createInfo, XrSession* session) {
+    const XrResult result = g_next.CreateSession(instance, createInfo, session);
+    if (XR_SUCCEEDED(result) && createInfo && session) {
+        try {
+            overlay().onSessionCreated(*session, createInfo);
+        } catch (...) {
+            logf("exception in xrCreateSession hook");
+        }
+    }
+    return result;
+}
+
+XrResult XRAPI_CALL hk_xrDestroySession(XrSession session) {
+    try {
+        overlay().onSessionDestroyed(session);
+    } catch (...) {
+    }
+    return g_next.DestroySession(session);
+}
+
+XrResult XRAPI_CALL hk_xrEndFrame(XrSession session, const XrFrameEndInfo* frameEndInfo) {
+    // Nothing is added to a frame without layers (loading screens and the like).
+    if (!frameEndInfo || frameEndInfo->layerCount == 0 || !frameEndInfo->layers) return g_next.EndFrame(session, frameEndInfo);
+
+    std::vector<const XrCompositionLayerBaseHeader*> layers;
+    bool added = false;
+    try {
+        layers.assign(frameEndInfo->layers, frameEndInfo->layers + frameEndInfo->layerCount);
+        added = overlay().buildLayers(session, frameEndInfo, layers);
+    } catch (...) {
+        added = false;
+        overlay().disable("exception while preparing the frame");
+    }
+    if (!added) return g_next.EndFrame(session, frameEndInfo);
+
+    XrFrameEndInfo info = *frameEndInfo;
+    info.layerCount = static_cast<uint32_t>(layers.size());
+    info.layers = layers.data();
+    const XrResult result = g_next.EndFrame(session, &info);
+    if (XR_FAILED(result)) {
+        // The frame was refused with our layers in it: submit the game's own frame and step aside.
+        char why[64];
+        std::snprintf(why, sizeof(why), "xrEndFrame failed with our layers (%d)", static_cast<int>(result));
+        overlay().disable(why);
+        return g_next.EndFrame(session, frameEndInfo);
+    }
+    return result;
+}
+
+XrResult XRAPI_CALL hk_xrDestroyInstance(XrInstance instance) {
+    try {
+        overlay().shutdown(); // the worker thread must be gone before the DLL can be unloaded
+    } catch (...) {
+    }
+    const PFN_xrDestroyInstance next = g_next.DestroyInstance;
+    if (instance == g_instance) {
+        g_instance = XR_NULL_HANDLE;
+        g_next.complete = false;
+    }
+    return next(instance);
+}
+
+XrResult XRAPI_CALL hk_xrGetInstanceProcAddr(XrInstance instance, const char* name, PFN_xrVoidFunction* function) {
+    const XrResult result = g_next.GetInstanceProcAddr(instance, name, function);
+    if (XR_FAILED(result) || !name || !function || !*function || !g_next.complete) return result;
+    if (std::strcmp(name, "xrCreateSession") == 0)
+        *function = reinterpret_cast<PFN_xrVoidFunction>(hk_xrCreateSession);
+    else if (std::strcmp(name, "xrDestroySession") == 0)
+        *function = reinterpret_cast<PFN_xrVoidFunction>(hk_xrDestroySession);
+    else if (std::strcmp(name, "xrEndFrame") == 0)
+        *function = reinterpret_cast<PFN_xrVoidFunction>(hk_xrEndFrame);
+    else if (std::strcmp(name, "xrDestroyInstance") == 0)
+        *function = reinterpret_cast<PFN_xrVoidFunction>(hk_xrDestroyInstance);
+    return result;
+}
+
+XrResult XRAPI_CALL hk_xrCreateApiLayerInstance(const XrInstanceCreateInfo* info, const XrApiLayerCreateInfo* apiLayerInfo,
+                                                XrInstance* instance) {
+    if (!apiLayerInfo || apiLayerInfo->structType != XR_LOADER_INTERFACE_STRUCT_API_LAYER_CREATE_INFO ||
+        apiLayerInfo->structVersion != XR_API_LAYER_CREATE_INFO_STRUCT_VERSION || !apiLayerInfo->nextInfo ||
+        apiLayerInfo->nextInfo->structType != XR_LOADER_INTERFACE_STRUCT_API_LAYER_NEXT_INFO ||
+        apiLayerInfo->nextInfo->structVersion != XR_API_LAYER_NEXT_INFO_STRUCT_VERSION ||
+        std::strcmp(apiLayerInfo->nextInfo->layerName, kLayerName) != 0 || !apiLayerInfo->nextInfo->nextGetInstanceProcAddr ||
+        !apiLayerInfo->nextInfo->nextCreateApiLayerInstance) {
+        return XR_ERROR_INITIALIZATION_FAILED;
+    }
+
+    // Hand the rest of the chain to the next layer / the runtime.
+    XrApiLayerCreateInfo chain = *apiLayerInfo;
+    chain.nextInfo = apiLayerInfo->nextInfo->next;
+    const XrResult result = apiLayerInfo->nextInfo->nextCreateApiLayerInstance(info, &chain, instance);
+    if (XR_FAILED(result)) return result;
+
+    Next next;
+    next.GetInstanceProcAddr = apiLayerInfo->nextInfo->nextGetInstanceProcAddr;
+    bool complete = true;
+    auto resolve = [&](const char* name, void* target) {
+        PFN_xrVoidFunction fn = nullptr;
+        if (XR_FAILED(next.GetInstanceProcAddr(*instance, name, &fn)) || !fn) complete = false;
+        *static_cast<PFN_xrVoidFunction*>(target) = fn;
+    };
+    resolve("xrDestroyInstance", &next.DestroyInstance);
+    resolve("xrCreateSession", &next.CreateSession);
+    resolve("xrDestroySession", &next.DestroySession);
+    resolve("xrEndFrame", &next.EndFrame);
+    resolve("xrCreateReferenceSpace", &next.CreateReferenceSpace);
+    resolve("xrDestroySpace", &next.DestroySpace);
+    resolve("xrLocateSpace", &next.LocateSpace);
+    resolve("xrEnumerateSwapchainFormats", &next.EnumerateSwapchainFormats);
+    resolve("xrCreateSwapchain", &next.CreateSwapchain);
+    resolve("xrDestroySwapchain", &next.DestroySwapchain);
+    resolve("xrEnumerateSwapchainImages", &next.EnumerateSwapchainImages);
+    resolve("xrAcquireSwapchainImage", &next.AcquireSwapchainImage);
+    resolve("xrWaitSwapchainImage", &next.WaitSwapchainImage);
+    resolve("xrReleaseSwapchainImage", &next.ReleaseSwapchainImage);
+    next.complete = complete;
+
+    try {
+        overlay().shutdown(); // leftovers of an earlier instance
+    } catch (...) {
+    }
+    g_next = next;
+    g_instance = *instance;
+    logf("hourVR %s loaded in %s%s", HOURVR_VERSION, info ? info->applicationInfo.applicationName : "?",
+         complete ? "" : " (functions missing: inactive)");
+    return result;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------------------------
+// Exports
+// ---------------------------------------------------------------------------------------------
+extern "C" {
+
+__declspec(dllexport) XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(const XrNegotiateLoaderInfo* loaderInfo, const char* layerName,
+                                                                              XrNegotiateApiLayerRequest* apiLayerRequest) {
+    if (!loaderInfo || !apiLayerRequest || loaderInfo->structType != XR_LOADER_INTERFACE_STRUCT_LOADER_INFO ||
+        loaderInfo->structVersion != XR_LOADER_INFO_STRUCT_VERSION || loaderInfo->structSize != sizeof(XrNegotiateLoaderInfo) ||
+        apiLayerRequest->structType != XR_LOADER_INTERFACE_STRUCT_API_LAYER_REQUEST ||
+        apiLayerRequest->structVersion != XR_API_LAYER_INFO_STRUCT_VERSION ||
+        apiLayerRequest->structSize != sizeof(XrNegotiateApiLayerRequest)) {
+        return XR_ERROR_INITIALIZATION_FAILED;
+    }
+    if (layerName && std::strcmp(layerName, kLayerName) != 0) return XR_ERROR_INITIALIZATION_FAILED;
+    if (loaderInfo->minInterfaceVersion > XR_CURRENT_LOADER_API_LAYER_VERSION ||
+        loaderInfo->maxInterfaceVersion < XR_CURRENT_LOADER_API_LAYER_VERSION || loaderInfo->minApiVersion > XR_CURRENT_API_VERSION ||
+        loaderInfo->maxApiVersion < XR_MAKE_VERSION(1, 0, 0)) {
+        return XR_ERROR_INITIALIZATION_FAILED;
+    }
+    apiLayerRequest->layerInterfaceVersion = XR_CURRENT_LOADER_API_LAYER_VERSION;
+    apiLayerRequest->layerApiVersion = XR_CURRENT_API_VERSION;
+    apiLayerRequest->getInstanceProcAddr = hk_xrGetInstanceProcAddr;
+    apiLayerRequest->createApiLayerInstance = hk_xrCreateApiLayerInstance;
+    return XR_SUCCESS;
+}
+
+// Test hooks (used by the automated tests only).
+__declspec(dllexport) void hourvr_test_set_time(const char* text) { setTestTime(text); }
+__declspec(dllexport) void hourvr_test_set_keys(const int* vks, int count) { setTestKeys(vks, count); }
+
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
+    // Nothing is created or destroyed here: the overlay object lives on the heap for the whole
+    // process, and its worker thread is stopped in xrDestroySession / xrDestroyInstance.
+    if (reason == DLL_PROCESS_ATTACH) setModuleHandle(module);
+    return TRUE;
+}
+
+} // extern "C"
