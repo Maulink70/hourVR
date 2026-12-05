@@ -234,7 +234,7 @@ namespace HourVR
 
         private TabPage BuildDisplayTab()
         {
-            var page = new TabPage("Affichage") { UseVisualStyleBackColor = true };
+            var page = new TabPage("Affichage") { BackColor = SystemColors.Window };
             int y = 14;
 
             chkVisible = new CheckBox { Text = "Afficher l'heure dans le casque", Location = new Point(16, y), AutoSize = true };
@@ -258,9 +258,11 @@ namespace HourVR
             y += 34;
 
             Caption(page, "Taille des caractères", y);
+            // AutoSize goes off before the size is given: while it is on, Windows imposes its own height,
+            // already enlarged by the screen scale, and ScaleAll would enlarge it a second time.
             trkSize = new TrackBar
             {
-                Location = new Point(178, y - 4), Size = new Size(220, 45), AutoSize = false,
+                AutoSize = false, Location = new Point(178, y - 4), Size = new Size(220, 45),
                 Minimum = 20, Maximum = 300, TickFrequency = 20, SmallChange = 5, LargeChange = 20,
             };
             trkSize.ValueChanged += delegate
@@ -316,7 +318,7 @@ namespace HourVR
             Caption(page, "Fond sombre", y);
             trkBackground = new TrackBar
             {
-                Location = new Point(178, y - 4), Size = new Size(220, 45), AutoSize = false,
+                AutoSize = false, Location = new Point(178, y - 4), Size = new Size(220, 45),
                 Minimum = 0, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10,
             };
             trkBackground.ValueChanged += delegate
@@ -338,7 +340,7 @@ namespace HourVR
 
         private TabPage BuildAlarmTab()
         {
-            var page = new TabPage("Alarme") { UseVisualStyleBackColor = true };
+            var page = new TabPage("Alarme") { BackColor = SystemColors.Window };
             int y = 14;
 
             chkAlarm = new CheckBox { Text = "Alarme active", Location = new Point(16, y), AutoSize = true };
@@ -417,7 +419,7 @@ namespace HourVR
 
         private TabPage BuildPositionTab()
         {
-            var page = new TabPage("Position") { UseVisualStyleBackColor = true };
+            var page = new TabPage("Position") { BackColor = SystemColors.Window };
             int y = 14;
 
             Caption(page, "Réglage pour", y);
@@ -464,7 +466,7 @@ namespace HourVR
 
         private TabPage BuildProgramTab()
         {
-            var page = new TabPage("Programme") { UseVisualStyleBackColor = true };
+            var page = new TabPage("Programme") { BackColor = SystemColors.Window };
             int y = 16;
 
             lblVersion = new Label { Location = new Point(16, y), AutoSize = true };
