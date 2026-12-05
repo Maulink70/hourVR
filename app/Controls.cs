@@ -111,10 +111,9 @@ namespace HourVR
 
             if (Hidden)
             {
-                using (var font = new Font("Segoe UI", 9f))
                 using (var brush = new SolidBrush(Color.White))
                 using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("L'heure est masquée dans le casque", font, brush, area, format);
+                    g.DrawString("L'heure est masquée dans le casque", Font, brush, area, format);
                 return;
             }
 

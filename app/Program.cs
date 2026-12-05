@@ -23,6 +23,10 @@ namespace HourVR
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            // Used by the automated build: does the window hold together at every screen scale?
+            int layout = Array.IndexOf(args, "--layout-test");
+            if (layout >= 0) return LayoutTest.Run(layout + 1 < args.Length ? args[layout + 1] : ".");
+
             // Double-clicked from the Downloads folder: install (or update the installed copy), then hand over.
             if (!Installer.RunningFromInstallDir)
             {

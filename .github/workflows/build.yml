@@ -114,6 +114,14 @@ jobs:
           $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--install-silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Write-Error "repair failed"; exit 1 }
 
+      - name: Test the settings window
+        shell: pwsh
+        run: |
+          # The window at 100 % to 300 % screen scale: no text cut, nothing overlapping, pictures of each tab.
+          $p = Start-Process -FilePath out/hourVR.exe -ArgumentList '--layout-test', 'build/captures' -Wait -PassThru
+          Get-Content build/captures/layout.txt -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { Write-Error "the settings window does not hold together (exit $($p.ExitCode))"; exit 1 }
+
       - name: Keep the files of this run
         if: always()
         uses: actions/upload-artifact@v4
@@ -124,6 +132,7 @@ jobs:
             out/hourVR.exe
             out/version.txt
             build/captures/*.png
+            build/captures/layout.txt
             build/Release/hourVR.log
 
       - name: Publish

@@ -69,18 +69,59 @@ namespace HourVR
         private Button btnCheck;
         // Footer
         private Label lblStatus;
+        private TabControl tabs;
         private readonly Timer timer = new Timer();
 
-        public MainForm(bool justUpdated, string startupError)
+        // The window is laid out in the pixels of a screen at 100 %, then enlarged as a whole by the
+        // scale Windows uses for text (125 %, 150 %...), so boxes and text always grow together.
+        private static readonly Size DesignSize = new Size(500, 600);
+        private readonly float scale;
+        private readonly float fontScale; // 1, except in the layout test, which imitates other screens
+
+        /// <summary>Size of the inside of the window once enlarged.</summary>
+        internal Size WantedClientSize { get { return new Size(Px(DesignSize.Width), Px(DesignSize.Height)); } }
+        internal TabControl Tabs { get { return tabs; } }
+
+        internal static float SystemScale()
         {
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1f, g.DpiX / 96f);
+            }
+            catch (Exception)
+            {
+                return 1f;
+            }
+        }
+
+        private int Px(int value)
+        {
+            return (int)Math.Round(value * scale);
+        }
+
+        private void ScaleAll(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                // A tab page is sized by its tab control.
+                if (!(child is TabPage)) child.Bounds = new Rectangle(Px(child.Left), Px(child.Top), Px(child.Width), Px(child.Height));
+                if (child is TabControl || child is TabPage) ScaleAll(child);
+            }
+        }
+
+        public MainForm(bool justUpdated, string startupError, float testScale = 0f)
+        {
+            float system = SystemScale();
+            scale = testScale > 0f ? testScale : system;
+            fontScale = testScale > 0f ? testScale / system : 1f;
+
             Text = "hourVR";
-            Font = new Font("Segoe UI", 9f);
-            AutoScaleDimensions = new SizeF(96f, 96f);
-            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleMode = AutoScaleMode.None; // done here, see ScaleAll
+            Font = new Font("Segoe UI", 9f * fontScale);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(500, 600);
+            ClientSize = DesignSize;
             try
             {
                 using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("hourVR.icon.ico"))
@@ -92,16 +133,19 @@ namespace HourVR
 
             SuspendLayout();
             BuildHeader();
-            var tabs = new TabControl { Location = new Point(12, 70), Size = new Size(476, 494) };
+            tabs = new TabControl { Location = new Point(12, 70), Size = new Size(476, 494) };
             tabs.TabPages.Add(BuildDisplayTab());
             tabs.TabPages.Add(BuildAlarmTab());
             tabs.TabPages.Add(BuildPositionTab());
             tabs.TabPages.Add(BuildProgramTab());
             Controls.Add(tabs);
-            lblStatus = new Label { Location = new Point(14, 572), Size = new Size(472, 20), ForeColor = SystemColors.GrayText };
+            lblStatus = new Label { Location = new Point(14, 572), Size = new Size(472, 20), ForeColor = SystemColors.GrayText, AutoEllipsis = true };
             Controls.Add(lblStatus);
+            ScaleAll(this);
+            ClientSize = WantedClientSize;
             ResumeLayout(false);
             PerformLayout();
+            FitToScreen();
 
             Reload();
             RefreshState();
@@ -113,8 +157,28 @@ namespace HourVR
             timer.Start();
             Shown += delegate
             {
-                if (ini.GetBool(Settings.Program, "maj_auto", true)) CheckForUpdates(false);
+                if (testScale <= 0f && ini.GetBool(Settings.Program, "maj_auto", true)) CheckForUpdates(false);
             };
+        }
+
+        /// <summary>On a screen too small for the whole window, the window gets a scroll bar instead of being cut.</summary>
+        private void FitToScreen()
+        {
+            Rectangle work = Screen.PrimaryScreen.WorkingArea;
+            int frame = Height - ClientSize.Height;
+            if (Height <= work.Height) return;
+            AutoScroll = true;
+            AutoScrollMinSize = WantedClientSize;
+            ClientSize = new Size(WantedClientSize.Width + SystemInformation.VerticalScrollBarWidth, Math.Max(200, work.Height - frame));
+        }
+
+        /// <summary>For the layout test: shows the parts that are normally hidden or empty.</summary>
+        internal void ShowEverything()
+        {
+            btnUpdate.Text = "Mettre à jour (10.10.10)";
+            btnUpdate.Visible = true;
+            lblUpdate.Text = "Version 10.10.10 (build 1234, version de test)";
+            SetStatus("Mise à jour installée : version 10.10.10 (build 1234).");
         }
 
         // -----------------------------------------------------------------------------------------
@@ -138,9 +202,9 @@ namespace HourVR
                 Text = "hourVR",
                 Location = new Point(68, 8),
                 AutoSize = true,
-                Font = new Font("Segoe UI Semibold", 15f),
+                Font = new Font("Segoe UI Semibold", 15f * fontScale),
             });
-            lblState = new Label { Location = new Point(71, 40), Size = new Size(250, 20) };
+            lblState = new Label { Location = new Point(71, 40), AutoSize = true };
             Controls.Add(lblState);
             btnUpdate = new Button { Location = new Point(318, 18), Size = new Size(168, 34), Visible = false };
             btnUpdate.Click += delegate { ApplyUpdate(); };
@@ -149,14 +213,14 @@ namespace HourVR
 
         private static Label Caption(TabPage page, string text, int y)
         {
-            var label = new Label { Text = text, Location = new Point(14, y + 4), Size = new Size(166, 20) };
+            var label = new Label { Text = text, Location = new Point(14, y + 4), AutoSize = true };
             page.Controls.Add(label);
             return label;
         }
 
-        private static Label Hint(TabPage page, string text, int x, int y, int width)
+        private static Label Hint(TabPage page, string text, int x, int y)
         {
-            var label = new Label { Text = text, Location = new Point(x, y + 4), Size = new Size(width, 20), ForeColor = SystemColors.GrayText };
+            var label = new Label { Text = text, Location = new Point(x, y + 4), AutoSize = true, ForeColor = SystemColors.GrayText };
             page.Controls.Add(label);
             return label;
         }
@@ -166,22 +230,22 @@ namespace HourVR
             var page = new TabPage("Affichage") { UseVisualStyleBackColor = true };
             int y = 14;
 
-            chkVisible = new CheckBox { Text = "Afficher l'heure dans le casque", Location = new Point(16, y), Size = new Size(300, 22) };
+            chkVisible = new CheckBox { Text = "Afficher l'heure dans le casque", Location = new Point(16, y), AutoSize = true };
             chkVisible.CheckedChanged += delegate { Change(Settings.General, "visible", chkVisible.Checked ? "1" : "0"); };
             page.Controls.Add(chkVisible);
             y += 32;
 
             Caption(page, "Touche afficher / masquer", y);
-            keyToggle = new HotkeyBox { Location = new Point(184, y), Size = new Size(130, 23) };
+            keyToggle = new HotkeyBox { Location = new Point(184, y), Size = new Size(150, 23) };
             keyToggle.HotkeyChanged += delegate { Change(Settings.General, "touche_afficher", keyToggle.Hotkey); };
             page.Controls.Add(keyToggle);
-            Hint(page, "clique, puis appuie", 322, y, 140);
+            Hint(page, "clique, puis appuie", 342, y);
             y += 34;
 
-            chkDate = new CheckBox { Text = "Afficher la date", Location = new Point(16, y), Size = new Size(160, 22) };
+            chkDate = new CheckBox { Text = "Afficher la date", Location = new Point(16, y), AutoSize = true };
             chkDate.CheckedChanged += delegate { Change(Settings.General, "afficher_date", chkDate.Checked ? "1" : "0"); };
             page.Controls.Add(chkDate);
-            chk24h = new CheckBox { Text = "Format 24 heures", Location = new Point(184, y), Size = new Size(160, 22) };
+            chk24h = new CheckBox { Text = "Format 24 heures", Location = new Point(184, y), AutoSize = true };
             chk24h.CheckedChanged += delegate { Change(Settings.General, "format_24h", chk24h.Checked ? "1" : "0"); };
             page.Controls.Add(chk24h);
             y += 34;
@@ -189,7 +253,7 @@ namespace HourVR
             Caption(page, "Taille des caractères", y);
             trkSize = new TrackBar
             {
-                Location = new Point(178, y - 2), Size = new Size(220, 30), AutoSize = false,
+                Location = new Point(178, y - 4), Size = new Size(220, 45), AutoSize = false,
                 Minimum = 20, Maximum = 300, TickFrequency = 20, SmallChange = 5, LargeChange = 20,
             };
             trkSize.ValueChanged += delegate
@@ -198,9 +262,9 @@ namespace HourVR
                 Change(Settings.General, "taille", trkSize.Value.ToString(CultureInfo.InvariantCulture));
             };
             page.Controls.Add(trkSize);
-            lblSize = new Label { Location = new Point(402, y + 4), Size = new Size(56, 20) };
+            lblSize = new Label { Location = new Point(402, y + 4), AutoSize = true };
             page.Controls.Add(lblSize);
-            y += 38;
+            y += 46;
 
             Caption(page, "Couleur des caractères", y);
             btnColor = new Button { Location = new Point(184, y - 1), Size = new Size(58, 26), FlatStyle = FlatStyle.Flat };
@@ -242,10 +306,10 @@ namespace HourVR
             page.Controls.Add(cmbFont);
             y += 34;
 
-            Caption(page, "Fond sombre derrière l'heure", y);
+            Caption(page, "Fond sombre", y);
             trkBackground = new TrackBar
             {
-                Location = new Point(178, y - 2), Size = new Size(220, 30), AutoSize = false,
+                Location = new Point(178, y - 4), Size = new Size(220, 45), AutoSize = false,
                 Minimum = 0, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10,
             };
             trkBackground.ValueChanged += delegate
@@ -254,11 +318,11 @@ namespace HourVR
                 Change(Settings.General, "fond_opacite", trkBackground.Value.ToString(CultureInfo.InvariantCulture));
             };
             page.Controls.Add(trkBackground);
-            lblBackground = new Label { Location = new Point(402, y + 4), Size = new Size(56, 20) };
+            lblBackground = new Label { Location = new Point(402, y + 4), AutoSize = true };
             page.Controls.Add(lblBackground);
-            y += 42;
+            y += 46;
 
-            Hint(page, "Aperçu (la taille réelle se juge dans le casque)", 14, y - 4, 400);
+            Hint(page, "Aperçu (la taille réelle se juge dans le casque)", 14, y - 4);
             y += 20;
             preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 150), BorderStyle = BorderStyle.FixedSingle };
             page.Controls.Add(preview);
@@ -270,7 +334,7 @@ namespace HourVR
             var page = new TabPage("Alarme") { UseVisualStyleBackColor = true };
             int y = 14;
 
-            chkAlarm = new CheckBox { Text = "Alarme active", Location = new Point(16, y), Size = new Size(200, 22) };
+            chkAlarm = new CheckBox { Text = "Alarme active", Location = new Point(16, y), AutoSize = true };
             chkAlarm.CheckedChanged += delegate { Change(Settings.Alarm, "active", chkAlarm.Checked ? "1" : "0"); };
             page.Controls.Add(chkAlarm);
             y += 34;
@@ -290,14 +354,14 @@ namespace HourVR
             {
                 int delay = minutes;
                 string text = minutes < 60 ? minutes + " min" : (minutes / 60) + " h" + (minutes % 60 == 0 ? "" : " " + (minutes % 60));
-                var button = new Button { Text = text, Location = new Point(x, y - 1), Size = new Size(52, 26) };
+                var button = new Button { Text = text, Location = new Point(x, y - 1), Size = new Size(54, 26) };
                 button.Click += delegate { AlarmIn(delay); };
                 page.Controls.Add(button);
                 x += 55;
             }
             y += 38;
 
-            lblCountdown = new Label { Location = new Point(184, y), Size = new Size(270, 22), Font = new Font("Segoe UI Semibold", 10f) };
+            lblCountdown = new Label { Location = new Point(184, y), AutoSize = true, Font = new Font("Segoe UI Semibold", 10f * fontScale) };
             page.Controls.Add(lblCountdown);
             y += 36;
 
@@ -307,10 +371,10 @@ namespace HourVR
             page.Controls.Add(txtMessage);
             y += 36;
 
-            chkSound = new CheckBox { Text = "Jouer un son", Location = new Point(16, y), Size = new Size(160, 22) };
+            chkSound = new CheckBox { Text = "Jouer un son", Location = new Point(16, y), AutoSize = true };
             chkSound.CheckedChanged += delegate { Change(Settings.Alarm, "son", chkSound.Checked ? "1" : "0"); };
             page.Controls.Add(chkSound);
-            chkRepeat = new CheckBox { Text = "Répéter tous les jours", Location = new Point(184, y), Size = new Size(200, 22) };
+            chkRepeat = new CheckBox { Text = "Répéter tous les jours", Location = new Point(184, y), AutoSize = true };
             chkRepeat.CheckedChanged += delegate { Change(Settings.Alarm, "repeter", chkRepeat.Checked ? "1" : "0"); };
             page.Controls.Add(chkRepeat);
             y += 34;
@@ -319,10 +383,10 @@ namespace HourVR
             numRing = new NumericUpDown { Location = new Point(184, y), Size = new Size(70, 23), Minimum = 5, Maximum = 600, Increment = 5 };
             numRing.ValueChanged += delegate { Change(Settings.Alarm, "duree_s", ((int)numRing.Value).ToString(CultureInfo.InvariantCulture)); };
             page.Controls.Add(numRing);
-            Hint(page, "secondes", 262, y, 100);
+            Hint(page, "secondes", 262, y);
             y += 44;
 
-            lblAlarmHelp = new Label { Location = new Point(16, y), Size = new Size(436, 90), ForeColor = SystemColors.GrayText };
+            lblAlarmHelp = new Label { Location = new Point(16, y), Size = new Size(436, 130), ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblAlarmHelp);
             return page;
         }
@@ -340,7 +404,7 @@ namespace HourVR
                 if (profile != null) Change(profile.Section, key, IniFile.FormatDouble((double)field.Value));
             };
             page.Controls.Add(field);
-            Hint(page, unit + "   " + hint, 264, y, 196);
+            Hint(page, unit + "   " + hint, 264, y);
             return field;
         }
 
@@ -380,13 +444,13 @@ namespace HourVR
             y += 46;
 
             Caption(page, "Touche « poser ici »", y);
-            keyPlace = new HotkeyBox { Location = new Point(184, y), Size = new Size(130, 23) };
+            keyPlace = new HotkeyBox { Location = new Point(184, y), Size = new Size(150, 23) };
             keyPlace.HotkeyChanged += delegate { Change(Settings.General, "touche_placer", keyPlace.Hotkey); };
             page.Controls.Add(keyPlace);
-            Hint(page, "clique, puis appuie", 322, y, 140);
+            Hint(page, "clique, puis appuie", 342, y);
             y += 40;
 
-            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 130), ForeColor = SystemColors.GrayText };
+            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 140), ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblPlaceHelp);
             return page;
         }
@@ -396,25 +460,26 @@ namespace HourVR
             var page = new TabPage("Programme") { UseVisualStyleBackColor = true };
             int y = 16;
 
-            lblVersion = new Label { Location = new Point(16, y), Size = new Size(436, 20) };
+            lblVersion = new Label { Location = new Point(16, y), AutoSize = true };
             page.Controls.Add(lblVersion);
             y += 24;
-            lblLayer = new Label { Location = new Point(16, y), Size = new Size(436, 20) };
+            lblLayer = new Label { Location = new Point(16, y), AutoSize = true };
             page.Controls.Add(lblLayer);
             y += 36;
 
             btnCheck = new Button { Text = "Vérifier les mises à jour", Location = new Point(16, y), Size = new Size(190, 30) };
             btnCheck.Click += delegate { CheckForUpdates(true); };
             page.Controls.Add(btnCheck);
-            lblUpdate = new Label { Location = new Point(214, y + 7), Size = new Size(240, 20), ForeColor = SystemColors.GrayText };
+            y += 36;
+            lblUpdate = new Label { Location = new Point(16, y), AutoSize = true, ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblUpdate);
-            y += 42;
+            y += 28;
 
-            chkAutoUpdate = new CheckBox { Text = "Vérifier à chaque ouverture du programme", Location = new Point(16, y), Size = new Size(400, 22) };
+            chkAutoUpdate = new CheckBox { Text = "Vérifier à chaque ouverture du programme", Location = new Point(16, y), AutoSize = true };
             chkAutoUpdate.CheckedChanged += delegate { Change(Settings.Program, "maj_auto", chkAutoUpdate.Checked ? "1" : "0"); };
             page.Controls.Add(chkAutoUpdate);
             y += 26;
-            chkTestBuilds = new CheckBox { Text = "Recevoir aussi les versions de test", Location = new Point(16, y), Size = new Size(400, 22) };
+            chkTestBuilds = new CheckBox { Text = "Recevoir aussi les versions de test", Location = new Point(16, y), AutoSize = true };
             chkTestBuilds.CheckedChanged += delegate { Change(Settings.Program, "versions_test", chkTestBuilds.Checked ? "1" : "0"); };
             page.Controls.Add(chkTestBuilds);
             y += 44;
