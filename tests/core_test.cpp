@@ -101,7 +101,10 @@ static void testHotkeys() {
 
 static void testConfig() {
     Config def;
-    CHECK_EQ(formatHotkey(def.keyToggle), std::string("Ctrl+F12"));
+    CHECK_EQ(formatHotkey(def.keyToggle), std::string("Ctrl+PageDown"));
+    CHECK_EQ(def.sizePercent, 40);
+    CHECK_NEAR(def.defaultPos.yCm, -50.0, 1e-9);
+    CHECK_NEAR(def.defaultPos.pitchDeg, -24.0, 1e-9);
     Ini ini;
     ini.parse("[general]\nvisible=0\ntouche_afficher=Ctrl+Alt+H\ncouleur=#FFAA00\ntaille=150\nfond_opacite=250\n"
               "[alarme]\nactive=1\nheure=06:45\nmessage=Pause\n"

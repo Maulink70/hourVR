@@ -71,10 +71,10 @@ class HotkeyTrigger {
 // ---------------------------------------------------------------------------------------------
 struct Position {
     double xCm = 0.0;      // right (+) / left (-) of the seat centre
-    double yCm = -30.0;    // above (+) / below (-) eye level
+    double yCm = -50.0;    // above (+) / below (-) eye level
     double distCm = 70.0;  // in front of the seat
     double yawDeg = 0.0;   // turned to the left (+) / right (-)
-    double pitchDeg = -23.0; // tilted up (+) / down (-)
+    double pitchDeg = -24.0; // tilted up (+) / down (-)
 
     bool operator==(const Position& o) const {
         return xCm == o.xCm && yCm == o.yCm && distCm == o.distCm && yawDeg == o.yawDeg && pitchDeg == o.pitchDeg;
@@ -83,12 +83,12 @@ struct Position {
 
 struct Config {
     bool visible = true;
-    Hotkey keyToggle{true, false, false, 0x7B}; // Ctrl+F12
+    Hotkey keyToggle{true, false, false, 0x22}; // Ctrl+PageDown
     Hotkey keyPlace{true, false, false, 0x7A};  // Ctrl+F11
     bool format24h = true;
     bool showDate = true;
     uint32_t textColor = 0xFFFFFF; // 0xRRGGBB
-    int sizePercent = 80;          // character size
+    int sizePercent = 40;          // character size
     int bgOpacity = 60;            // background opacity, percent
     std::string font = "Bahnschrift"; // font family (DIN style, easy to read)
     std::string language;          // "", "fr", "it", "en"

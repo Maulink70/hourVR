@@ -588,7 +588,7 @@ namespace HourVR
                 keyPlace.Hotkey = ini.Get(Settings.General, "touche_placer", Settings.DefaultPlaceKey);
                 chkDate.Checked = ini.GetBool(Settings.General, "afficher_date", true);
                 chk24h.Checked = ini.GetBool(Settings.General, "format_24h", true);
-                trkSize.Value = ini.GetInt(Settings.General, "taille", 80, trkSize.Minimum, trkSize.Maximum);
+                trkSize.Value = ini.GetInt(Settings.General, "taille", 40, trkSize.Minimum, trkSize.Maximum);
                 lblSize.Text = trkSize.Value + " %";
                 trkBackground.Value = ini.GetInt(Settings.General, "fond_opacite", 60, 0, 100);
                 lblBackground.Text = trkBackground.Value + " %";

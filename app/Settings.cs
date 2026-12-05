@@ -15,7 +15,7 @@ namespace HourVR
         public const string DefaultPosition = "position";
         public const string GamePositionPrefix = "position:";
 
-        public const string DefaultToggleKey = "Ctrl+F12";
+        public const string DefaultToggleKey = "Ctrl+PageDown";
         public const string DefaultPlaceKey = "Ctrl+F11";
         public const string DefaultFont = "Bahnschrift";
 
@@ -28,7 +28,7 @@ namespace HourVR
             ini.Set(General, "format_24h", "1");
             ini.Set(General, "afficher_date", "1");
             ini.Set(General, "couleur", "#FFFFFF");
-            ini.Set(General, "taille", "80");
+            ini.Set(General, "taille", "40");
             ini.Set(General, "fond_opacite", "60");
             ini.Set(General, "police", DefaultFont);
             ini.Set(General, "langue", "");
@@ -97,10 +97,10 @@ namespace HourVR
     internal sealed class PanelPosition
     {
         public double X = 0.0;
-        public double Y = -30.0;
+        public double Y = -50.0;
         public double Distance = 70.0;
         public double Yaw = 0.0;
-        public double Pitch = -23.0;
+        public double Pitch = -24.0;
     }
 
     /// <summary>Text form of a key combination, identical to formatHotkey() in layer/core.cpp.</summary>

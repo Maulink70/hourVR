@@ -682,7 +682,7 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     CHECK(findQuad(mock, mock.spaceView) == nullptr); // no alarm banner
     CHECK(panel1.layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
     CHECK(panel1.eyeVisibility == XR_EYE_VISIBILITY_BOTH);
-    CHECK(std::fabs(panel1.pose.position.x - 0.0f) < 1e-4f && std::fabs(panel1.pose.position.y + 0.30f) < 1e-4f &&
+    CHECK(std::fabs(panel1.pose.position.x - 0.0f) < 1e-4f && std::fabs(panel1.pose.position.y + 0.50f) < 1e-4f &&
           std::fabs(panel1.pose.position.z + 0.70f) < 1e-4f);
     CHECK(panel1.size.width > 0.08f && panel1.size.width < 0.30f);
     CHECK(std::fabs(panel1.size.width / panel1.size.height -
@@ -699,10 +699,10 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     CHECK(XR_SUCCEEDED(submitFrame(api, mock, false)));
     CHECK(mock.lastLayerCount == 0);
 
-    // 3. Ctrl+F12 hides, Ctrl+F12 shows; the state is saved.
-    std::printf("- Ctrl+F12\n");
-    const int ctrlF12[] = {0x11, 0x7B};
-    api.setKeys(ctrlF12, 2);
+    // 3. The show/hide key (Ctrl+PageDown unless changed) hides, then shows; the state is saved.
+    std::printf("- show/hide key\n");
+    const int toggleKey[] = {0x11, 0x22};
+    api.setKeys(toggleKey, 2);
     CHECK(pump(api, mock, [&] { return mock.lastQuads.empty(); }));
     CHECK(readIni().get("general", "visible") == "0");
     api.setKeys(nullptr, 0);
@@ -710,7 +710,7 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     Sleep(100);
     submitFrame(api, mock);
     CHECK(mock.lastQuads.empty()); // stays hidden once the key is released
-    api.setKeys(ctrlF12, 2);
+    api.setKeys(toggleKey, 2);
     CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
     CHECK(readIni().get("general", "visible") == "1");
     api.setKeys(nullptr, 0);
@@ -754,9 +754,9 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     // A one-shot alarm switches itself off in the settings.
     CHECK(pump(api, mock, [&] { return readIni().get("alarme", "active") == "0"; }));
 
-    // 6. Ctrl+F12 stops the alarm without hiding the clock.
+    // 6. The show/hide key stops the alarm without hiding the clock.
     std::printf("- alarm stopped with the key\n");
-    api.setKeys(ctrlF12, 2);
+    api.setKeys(toggleKey, 2);
     CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
     api.setKeys(nullptr, 0);
     submitFrame(api, mock);
@@ -764,6 +764,32 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     submitFrame(api, mock);
     CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
     CHECK(readIni().get("general", "visible") == "1");
+
+    // 6b. Tilt and rotation changed in the settings program reach the runtime; the place does not move.
+    std::printf("- tilt and rotation\n");
+    {
+        hourvr::Ini ini = readIni();
+        ini.set("position", "inclinaison_deg", "-60");
+        ini.set("position", "rotation_deg", "30");
+        writeIni(ini.serialize());
+        hourvr::Position want;
+        want.yawDeg = 30;
+        want.pitchDeg = -60;
+        const hourvr::Vec3 wanted = hourvr::rotate(hourvr::poseFromPosition(want).q, hourvr::Vec3{0, 0, 1});
+        CHECK(wanted.y > 0.85); // -60 degrees: the face looks mostly upwards
+        CHECK(pump(api, mock, [&] {
+            const auto* q = findQuad(mock, mock.spaceLocal);
+            if (!q) return false;
+            const hourvr::Quat qq{q->pose.orientation.x, q->pose.orientation.y, q->pose.orientation.z, q->pose.orientation.w};
+            const hourvr::Vec3 n = hourvr::rotate(qq, hourvr::Vec3{0, 0, 1});
+            return std::fabs(n.x - wanted.x) < 0.01 && std::fabs(n.y - wanted.y) < 0.01 && std::fabs(n.z - wanted.z) < 0.01;
+        }));
+        if (const auto* q = findQuad(mock, mock.spaceLocal)) {
+            CHECK(std::fabs(q->pose.position.x - panel1.pose.position.x) < 0.001);
+            CHECK(std::fabs(q->pose.position.y - panel1.pose.position.y) < 0.001);
+            CHECK(std::fabs(q->pose.position.z - panel1.pose.position.z) < 0.001);
+        }
+    }
 
     // 7. Ctrl+F11 places the panel where the player looks.
     std::printf("- Ctrl+F11 placement\n");
@@ -783,7 +809,7 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     api.setKeys(nullptr, 0);
     submitFrame(api, mock);
     if (const auto* q = findQuad(mock, mock.spaceLocal)) {
-        const double dist = std::sqrt(0.30 * 0.30 + 0.70 * 0.70); // same distance as before
+        const double dist = std::sqrt(0.50 * 0.50 + 0.70 * 0.70); // same distance as before
         const hourvr::Vec3 gaze = hourvr::rotate(lookPose.q, hourvr::Vec3{0, 0, -1});
         CHECK(std::fabs(q->pose.position.x - (0.10 + gaze.x * dist)) < 0.002);
         CHECK(std::fabs(q->pose.position.y - (0.05 + gaze.y * dist)) < 0.002);

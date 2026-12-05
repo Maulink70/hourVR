@@ -26,7 +26,7 @@ Le fichier téléchargé peut ensuite être supprimé : le programme est install
 
 | Touche | Effet |
 | --- | --- |
-| **Ctrl + F12** | Affiche ou masque l'heure. Pendant une alarme : arrête l'alarme. |
+| **Ctrl + Page suivante** (PageDown) | Affiche ou masque l'heure. Pendant une alarme : arrête l'alarme. |
 | **Ctrl + F11** | Pose l'heure à l'endroit que tu regardes, pour ce jeu. |
 
 Les deux touches se changent dans le programme.
