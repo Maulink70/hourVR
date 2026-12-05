@@ -90,7 +90,17 @@ namespace HourVR
                 UpdateInfo test = Fetch(TestUrl, true);
                 if (test != null && (best == null || test.Build > best.Build)) best = test;
             }
-            return best != null && best.Build > BuildInfo.Build ? best : null;
+            return best != null && best.Build > CurrentBuild() ? best : null;
+        }
+
+        // The automated tests pretend to be an older build to exercise a real update.
+        private static bool TestMode { get { return Environment.GetEnvironmentVariable("HOURVR_TEST") == "1"; } }
+
+        private static int CurrentBuild()
+        {
+            int build;
+            string forced = Environment.GetEnvironmentVariable("HOURVR_TEST_BUILD");
+            return TestMode && int.TryParse(forced, out build) ? build : BuildInfo.Build;
         }
 
         public static string Sha256Of(string path)
@@ -143,7 +153,7 @@ namespace HourVR
                     if (moved) File.Move(aside, target); // put the current program back
                     throw;
                 }
-                Process.Start(new ProcessStartInfo(target, "--updated") { UseShellExecute = false, WorkingDirectory = dir });
+                Process.Start(new ProcessStartInfo(target, TestMode ? "--selftest" : "--updated") { UseShellExecute = false, WorkingDirectory = dir });
                 return null;
             }
             catch (Exception e)

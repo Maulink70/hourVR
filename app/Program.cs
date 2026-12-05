@@ -16,6 +16,9 @@ namespace HourVR
             if (args.Contains("--unregister")) return Installer.RegisterLayerElevated(false);
             // Used by the automated build: is the overlay really packed inside this exe?
             if (args.Contains("--selftest")) return Installer.SelfTest();
+            if (args.Contains("--install-silent")) return Report(Installer.Install());
+            if (args.Contains("--uninstall-silent")) return Report(Installer.Uninstall(false));
+            if (args.Contains("--update-silent")) return UpdateSilent();
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -58,6 +61,37 @@ namespace HourVR
                 }
             }
             return 0;
+        }
+
+        // Without a window, for the automated tests of the build: the outcome goes to a small text file.
+        private static int Report(string error)
+        {
+            try
+            {
+                System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hourVR-cli.log"), error ?? "ok");
+            }
+            catch (Exception)
+            {
+            }
+            return error == null ? 0 : 1;
+        }
+
+        private static int UpdateSilent()
+        {
+            try
+            {
+                UpdateInfo update = Updater.Check(true);
+                if (update == null)
+                {
+                    Report("no newer build");
+                    return 10;
+                }
+                return Report(Updater.Apply(update));
+            }
+            catch (Exception e)
+            {
+                return Report(e.ToString());
+            }
         }
 
         private static void FirstRun()

@@ -26,7 +26,7 @@ namespace HourVR
 
         private static readonly string[] FontChoices =
         {
-            "Segoe UI", "Bahnschrift", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Calibri", "Consolas", "Impact",
+            "Bahnschrift", "Segoe UI", "Arial", "Verdana", "Tahoma", "Trebuchet MS", "Calibri", "Consolas", "Impact",
         };
         private static readonly Color[] ColorPresets =
         {
@@ -126,8 +126,8 @@ namespace HourVR
             var picture = new PictureBox { Location = new Point(14, 12), Size = new Size(46, 46), SizeMode = PictureBoxSizeMode.Zoom };
             try
             {
-                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("hourVR.icon.ico"))
-                    if (s != null) picture.Image = new Icon(s, 256, 256).ToBitmap();
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("hourVR.icon.png"))
+                    if (s != null) picture.Image = new Bitmap(s);
             }
             catch (Exception)
             {

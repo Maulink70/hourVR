@@ -25,6 +25,7 @@
     <EmbeddedResource Include="$(LayerDll)" LogicalName="hourVR.layer.dll" />
     <EmbeddedResource Include="..\layer\XR_APILAYER_MAULINK_hourvr.json" LogicalName="hourVR.layer.json" />
     <EmbeddedResource Include="hourVR.ico" LogicalName="hourVR.icon.ico" />
+    <EmbeddedResource Include="..\docs\icone.png" LogicalName="hourVR.icon.png" />
   </ItemGroup>
 
 </Project>

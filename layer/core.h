@@ -90,7 +90,7 @@ struct Config {
     uint32_t textColor = 0xFFFFFF; // 0xRRGGBB
     int sizePercent = 80;          // character size
     int bgOpacity = 60;            // background opacity, percent
-    std::string font = "Segoe UI"; // font family
+    std::string font = "Bahnschrift"; // font family (DIN style, easy to read)
     std::string language;          // "", "fr", "it", "en"
 
     bool alarmEnabled = false;

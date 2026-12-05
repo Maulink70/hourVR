@@ -86,6 +86,34 @@ jobs:
           Set-Content -Path out/version.txt -Value $lines -Encoding ascii
           Get-Content out/version.txt
 
+      - name: Test the installation
+        shell: pwsh
+        run: |
+          $dir = "$env:ProgramData\hourVR"
+          $p = Start-Process -FilePath out/hourVR.exe -ArgumentList '--install-silent' -Wait -PassThru
+          Write-Host "install: exit $($p.ExitCode) - $(Get-Content "$env:TEMP\hourVR-cli.log" -ErrorAction SilentlyContinue)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          foreach ($f in 'hourVR.exe', 'hourVR.ini', 'XR_APILAYER_MAULINK_hourvr.dll', 'XR_APILAYER_MAULINK_hourvr.json') {
+            if (-not (Test-Path "$dir\$f")) { Write-Error "missing $dir\$f"; exit 1 }
+          }
+          # What the OpenXR loader reads: the registry value, then the manifest, then the DLL it names.
+          $json = "$dir\XR_APILAYER_MAULINK_hourvr.json"
+          $key = Get-Item 'HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit'
+          if ($key.GetValue($json, -1) -ne 0) { Write-Error "layer not declared in the registry"; exit 1 }
+          if ($key.GetValueKind($json) -ne 'DWord') { Write-Error "registry value is not a DWORD"; exit 1 }
+          $manifest = Get-Content $json -Raw | ConvertFrom-Json
+          if ($manifest.api_layer.name -ne 'XR_APILAYER_MAULINK_hourvr') { Write-Error "bad layer name in manifest"; exit 1 }
+          if (-not $manifest.api_layer.disable_environment) { Write-Error "manifest without disable_environment"; exit 1 }
+          $library = Join-Path $dir $manifest.api_layer.library_path
+          if (-not (Test-Path $library)) { Write-Error "manifest points to a missing DLL: $library"; exit 1 }
+          Get-Content "$dir\hourVR.ini"
+          # The installed DLL, at its real place, against the fake runtime.
+          & build/Release/mock_runtime_test.exe $library build/captures_installed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Installing again (repair) must work too.
+          $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--install-silent' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "repair failed"; exit 1 }
+
       - name: Keep the files of this run
         if: always()
         uses: actions/upload-artifact@v4
@@ -119,3 +147,34 @@ jobs:
               --notes "Version de test construite automatiquement depuis la branche $env:GITHUB_REF_NAME. Les images jointes viennent des tests automatiques."
           }
           exit $LASTEXITCODE
+
+      - name: Test the update and the uninstall
+        shell: pwsh
+        run: |
+          $dir = "$env:ProgramData\hourVR"
+          if ('${{ steps.v.outputs.channel }}' -ne 'stable') {
+            # The installed program pretends to be build 0 and updates itself from the release just published.
+            $env:HOURVR_TEST = '1'
+            $env:HOURVR_TEST_BUILD = '0'
+            $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--update-silent' -Wait -PassThru
+            Write-Host "update: exit $($p.ExitCode) - $(Get-Content "$env:TEMP\hourVR-cli.log" -ErrorAction SilentlyContinue)"
+            if ($p.ExitCode -ne 0) { exit 1 }
+            $published = (Get-FileHash out/hourVR.exe -Algorithm SHA256).Hash
+            $installed = (Get-FileHash "$dir\hourVR.exe" -Algorithm SHA256).Hash
+            if ($published -ne $installed) { Write-Error "the installed program is not the published one"; exit 1 }
+            if (-not (Get-ChildItem "$dir\hourVR.exe.old*")) { Write-Error "the previous program was not set aside: no swap happened"; exit 1 }
+            $buildNow = (Get-Item "$dir\hourVR.exe").VersionInfo.FilePrivatePart
+            if ($buildNow -ne ${{ steps.v.outputs.build }}) { Write-Error "installed build is $buildNow"; exit 1 }
+            # Up to date now: no further update offered.
+            $env:HOURVR_TEST_BUILD = '${{ steps.v.outputs.build }}'
+            $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--update-silent' -Wait -PassThru
+            if ($p.ExitCode -ne 10) { Write-Error "expected 'no newer build', got exit $($p.ExitCode)"; exit 1 }
+            Write-Host "self-update: ok"
+          }
+          $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--uninstall-silent' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Error "uninstall failed"; exit 1 }
+          Start-Sleep -Seconds 6
+          $key = Get-Item 'HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit'
+          if ($key.GetValueNames() -match 'hourvr') { Write-Error "the layer is still declared"; exit 1 }
+          if (Test-Path $dir) { Write-Error "$dir still exists"; Get-ChildItem $dir; exit 1 }
+          Write-Host "uninstall: ok"

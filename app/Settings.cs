@@ -17,7 +17,7 @@ namespace HourVR
 
         public const string DefaultToggleKey = "Ctrl+F12";
         public const string DefaultPlaceKey = "Ctrl+F11";
-        public const string DefaultFont = "Segoe UI";
+        public const string DefaultFont = "Bahnschrift";
 
         public static void WriteDefaults(string path)
         {
