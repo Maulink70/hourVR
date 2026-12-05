@@ -597,23 +597,19 @@ Pose poseFromPosition(const Position& pos) {
     return p;
 }
 
-Position positionFromHead(const Pose& head, double distCm) {
+bool placeAtGaze(const Pose& head, const Position& current, Position& out) {
     const Vec3 f = rotate(head.q, Vec3{0, 0, -1}); // gaze direction
-    const double d = distCm / 100.0;
-    const Vec3 p{head.p.x + f.x * d, head.p.y + f.y * d, head.p.z + f.z * d};
-    Position out;
-    out.xCm = p.x * 100.0;
-    out.yCm = p.y * 100.0;
-    out.distCm = -p.z * 100.0;
-    out.yawDeg = std::atan2(-f.x, -f.z) * 180.0 / kPi;
-    out.pitchDeg = std::asin(clampD(f.y, -1.0, 1.0)) * 180.0 / kPi;
+    if (f.z > -0.2) return false;                  // looking sideways or backwards
+    const double planeZ = -current.distCm / 100.0;
+    const double t = (planeZ - head.p.z) / f.z;
+    if (t < 0.05) return false; // the head is at the plane or beyond it
     auto round1 = [](double v) { return std::round(v * 10.0) / 10.0; };
-    out.xCm = round1(out.xCm);
-    out.yCm = round1(out.yCm);
-    out.distCm = round1(out.distCm);
-    out.yawDeg = round1(out.yawDeg);
-    out.pitchDeg = round1(out.pitchDeg);
-    return out;
+    const double x = round1((head.p.x + f.x * t) * 100.0), y = round1((head.p.y + f.y * t) * 100.0);
+    if (std::fabs(x) > 500.0 || std::fabs(y) > 500.0) return false;
+    out = current;
+    out.xCm = x;
+    out.yCm = y;
+    return true;
 }
 
 // ---------------------------------------------------------------------------------------------

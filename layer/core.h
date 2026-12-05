@@ -179,8 +179,10 @@ struct Pose {
 };
 Vec3 rotate(const Quat& q, const Vec3& v);
 Pose poseFromPosition(const Position& pos);
-// Panel placed "distCm" in front of the head, facing it.
-Position positionFromHead(const Pose& head, double distCm);
+// Moves the panel to the point the head looks at, on the plane at the panel's current distance:
+// only left/right and height change; distance, rotation and tilt stay as they are.
+// False when the gaze does not reach that plane (looking sideways, or the head is beyond it).
+bool placeAtGaze(const Pose& head, const Position& current, Position& out);
 
 // ---------------------------------------------------------------------------------------------
 // sRGB helpers

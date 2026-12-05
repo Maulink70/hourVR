@@ -275,7 +275,8 @@ static void testPose() {
     CHECK_NEAR(f.x, -1.0, 1e-9);
     CHECK_NEAR(f.z, 0.0, 1e-9);
 
-    // Placing in front of the head: the panel lands on the gaze ray and faces the head.
+    // Placing with the key: the panel goes where the head looks, on the plane at its current distance.
+    // Only left/right and height change.
     Pose head;
     head.p = {0.05, 0.10, 0.20};
     const double yaw = 30 * 3.14159265358979323846 / 180, pitch = -20 * 3.14159265358979323846 / 180;
@@ -283,18 +284,36 @@ static void testPose() {
     look.yawDeg = 30;
     look.pitchDeg = -20;
     head.q = poseFromPosition(look).q;
-    const Position placed = positionFromHead(head, 80);
-    CHECK_NEAR(placed.yawDeg, 30.0, 0.05);
-    CHECK_NEAR(placed.pitchDeg, -20.0, 0.05);
+    Position current;
+    current.xCm = 3;
+    current.yCm = -50;
+    current.distCm = 70;
+    current.yawDeg = 12;
+    current.pitchDeg = -24;
+    Position placed;
+    CHECK(placeAtGaze(head, current, placed));
+    CHECK_NEAR(placed.distCm, 70.0, 1e-9);
+    CHECK_NEAR(placed.yawDeg, 12.0, 1e-9);
+    CHECK_NEAR(placed.pitchDeg, -24.0, 1e-9);
     const Vec3 gaze{-std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
-    CHECK_NEAR(placed.xCm, (0.05 + gaze.x * 0.8) * 100, 0.06);
-    CHECK_NEAR(placed.yCm, (0.10 + gaze.y * 0.8) * 100, 0.06);
-    CHECK_NEAR(placed.distCm, -(0.20 + gaze.z * 0.8) * 100, 0.06);
-    const Pose panel = poseFromPosition(placed);
-    const Vec3 normal = rotate(panel.q, Vec3{0, 0, 1});
-    CHECK_NEAR(normal.x, -gaze.x, 0.01);
-    CHECK_NEAR(normal.y, -gaze.y, 0.01);
-    CHECK_NEAR(normal.z, -gaze.z, 0.01);
+    const double t = (-0.70 - 0.20) / gaze.z; // from the head to the plane z = -0.70
+    CHECK_NEAR(placed.xCm, (0.05 + gaze.x * t) * 100, 0.06);
+    CHECK_NEAR(placed.yCm, (0.10 + gaze.y * t) * 100, 0.06);
+    // Pressing again without moving the head changes nothing: no drift, no zoom.
+    Position again;
+    CHECK(placeAtGaze(head, placed, again));
+    CHECK(again == placed);
+    // Looking sideways or backwards, or standing beyond the plane: nothing moves.
+    Position side;
+    side.yawDeg = 90;
+    Pose sideways = head;
+    sideways.q = poseFromPosition(side).q;
+    Position untouched = current;
+    CHECK(!placeAtGaze(sideways, current, untouched));
+    CHECK(untouched == current);
+    Pose beyond = head;
+    beyond.p.z = -1.5;
+    CHECK(!placeAtGaze(beyond, current, untouched));
 }
 
 static void testSrgb() {

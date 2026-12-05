@@ -62,7 +62,8 @@ namespace HourVR
         private ComboBox cmbProfile;
         private Button btnDeleteProfile;
         private NumericUpDown numX, numY, numDistance, numYaw, numPitch;
-        private Label lblPlaceHelp;
+        private Label lblPlaceHelp, lblProfileHint;
+        private string profileToSelect; // set when the position shown must follow what the game uses
         // Program tab
         private Label lblVersion, lblLayer, lblUpdate;
         private CheckBox chkAutoUpdate, chkTestBuilds, chkDisable;
@@ -429,7 +430,10 @@ namespace HourVR
             btnDeleteProfile = new Button { Text = "Supprimer", Location = new Point(372, y - 1), Size = new Size(80, 25) };
             btnDeleteProfile.Click += delegate { DeleteProfile(); };
             page.Controls.Add(btnDeleteProfile);
-            y += 40;
+            y += 28;
+            lblProfileHint = new Label { Location = new Point(16, y), Size = new Size(436, 34), AutoEllipsis = true };
+            page.Controls.Add(lblProfileHint);
+            y += 38;
 
             numX = PositionField(page, "Gauche / droite", "cm", "− gauche, + droite", y, -300, 300, "x_cm");
             y += 32;
@@ -459,7 +463,7 @@ namespace HourVR
             Hint(page, "clique, puis appuie", 342, y);
             y += 40;
 
-            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 140), ForeColor = SystemColors.GrayText };
+            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 124), ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblPlaceHelp);
             return page;
         }
@@ -581,9 +585,58 @@ namespace HourVR
             Mutate(delegate (IniFile file) { file.Set(section, key, value); });
         }
 
+        private static bool IsGameSection(string section)
+        {
+            return section.StartsWith(Settings.GamePositionPrefix, StringComparison.Ordinal) && section.Length > Settings.GamePositionPrefix.Length;
+        }
+
+        private static bool SamePosition(PanelPosition a, PanelPosition b)
+        {
+            return a.X == b.X && a.Y == b.Y && a.Distance == b.Distance && a.Yaw == b.Yaw && a.Pitch == b.Pitch;
+        }
+
+        /// <summary>The own position of a game that is running right now, or null.</summary>
+        private static string RunningGameSection(IniFile file)
+        {
+            foreach (string section in file.SectionNames())
+            {
+                if (!IsGameSection(section)) continue;
+                try
+                {
+                    string exe = section.Substring(Settings.GamePositionPrefix.Length);
+                    Process[] running = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe));
+                    foreach (Process p in running) p.Dispose();
+                    if (running.Length > 0) return section;
+                }
+                catch (Exception)
+                {
+                }
+            }
+            return null;
+        }
+
         private void Reload()
         {
-            ini = IniFile.Load(iniPath);
+            bool firstLoad = iniStamp == -1;
+            IniFile fresh = IniFile.Load(iniPath);
+            // A game with its own position no longer follows "Tous les jeux". So that the fields act on
+            // what the player sees, the list switches to that game: at opening when the game is running,
+            // and later whenever the key in the headset has just placed the panel.
+            if (firstLoad)
+            {
+                profileToSelect = RunningGameSection(fresh);
+            }
+            else
+            {
+                List<string> before = ini.SectionNames();
+                foreach (string section in fresh.SectionNames())
+                {
+                    if (!IsGameSection(section)) continue;
+                    if (!before.Contains(section) || !SamePosition(Settings.ReadPosition(fresh, section), Settings.ReadPosition(ini, section)))
+                        profileToSelect = section;
+                }
+            }
+            ini = fresh;
             iniStamp = Stamp();
             ShowSettings();
         }
@@ -626,12 +679,13 @@ namespace HourVR
 
                 // Positions: one for all games, plus one per game placed with the key in the headset.
                 var selected = cmbProfile.SelectedItem as Profile;
-                string wanted = selected != null ? selected.Section : Settings.DefaultPosition;
+                string wanted = profileToSelect ?? (selected != null ? selected.Section : Settings.DefaultPosition);
+                profileToSelect = null;
                 cmbProfile.Items.Clear();
                 cmbProfile.Items.Add(new Profile { Section = Settings.DefaultPosition, Label = "Tous les jeux" });
                 foreach (string section in ini.SectionNames())
                 {
-                    if (section.StartsWith(Settings.GamePositionPrefix, StringComparison.Ordinal) && section.Length > Settings.GamePositionPrefix.Length)
+                    if (IsGameSection(section))
                         cmbProfile.Items.Add(new Profile { Section = section, Label = section.Substring(Settings.GamePositionPrefix.Length) });
                 }
                 int index = 0;
@@ -645,10 +699,10 @@ namespace HourVR
                 lblAlarmHelp.Text = "Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.\r\n\r\n"
                                   + "Quand elle sonne, un message rouge passe devant tes yeux, où que tu regardes. "
                                   + toggle + " l'arrête ; sinon elle s'arrête seule après la durée choisie.";
-                lblPlaceHelp.Text = "Le plus simple, dans le jeu : regarde l'endroit où tu veux l'heure, puis appuie sur " + place + ". "
-                                  + "L'heure se pose là, tournée vers toi, et ce réglage est gardé pour ce jeu (il apparaît dans la liste ci-dessus).\r\n\r\n"
-                                  + "Les valeurs se comptent depuis ta position assise au moment du recentrage du casque. "
-                                  + "Elles s'appliquent tout de suite : tu peux les ajuster casque sur la tête.";
+                lblPlaceHelp.Text = "Dans le jeu : regarde l'endroit où tu veux l'heure, puis appuie sur " + place + ". "
+                                  + "L'heure s'y déplace (gauche / droite et hauteur seulement, la distance ne change pas) "
+                                  + "et cette position est gardée pour ce jeu.\r\n\r\n"
+                                  + "Les valeurs s'appliquent tout de suite : tu peux les ajuster casque sur la tête.";
             }
             finally
             {
@@ -675,7 +729,28 @@ namespace HourVR
             numDistance.Value = Clamp(numDistance, p.Distance);
             numYaw.Value = Clamp(numYaw, p.Yaw);
             numPitch.Value = Clamp(numPitch, p.Pitch);
-            btnDeleteProfile.Enabled = profile.Section != Settings.DefaultPosition;
+            bool own = profile.Section != Settings.DefaultPosition;
+            btnDeleteProfile.Enabled = own;
+            // Says which games the fields act on: the trap is changing "Tous les jeux" for a game that has its own position.
+            var games = new List<string>();
+            foreach (object item in cmbProfile.Items)
+                if (((Profile)item).Section != Settings.DefaultPosition) games.Add(((Profile)item).Label);
+            if (own)
+            {
+                lblProfileHint.ForeColor = SystemColors.GrayText;
+                lblProfileHint.Text = "Position propre à ce jeu. « Supprimer » le remet sur la position de tous les jeux.";
+            }
+            else if (games.Count == 0)
+            {
+                lblProfileHint.ForeColor = SystemColors.GrayText;
+                lblProfileHint.Text = "Utilisée par tous les jeux.";
+            }
+            else
+            {
+                lblProfileHint.ForeColor = Color.FromArgb(190, 80, 0);
+                lblProfileHint.Text = "Attention : " + string.Join(", ", games.ToArray()) + (games.Count == 1 ? " a sa propre position" : " ont leur propre position")
+                                    + " et ne suit pas ce réglage. Choisis le jeu dans la liste pour le régler.";
+            }
         }
 
         private static decimal Clamp(NumericUpDown field, double value)

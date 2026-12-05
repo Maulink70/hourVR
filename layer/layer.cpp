@@ -89,6 +89,7 @@ class Overlay {
         bool toggle = false;
         bool ack = false;
         bool place = false;
+        bool placeIgnored = false;
         Position placePos;
         bool republish = false;
     };
@@ -312,12 +313,16 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
             Pose head;
             head.q = {loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w};
             head.p = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
-            // Keep the panel as far away as it is now.
-            double dist = std::sqrt(fs.pos.xCm * fs.pos.xCm + fs.pos.yCm * fs.pos.yCm + fs.pos.distCm * fs.pos.distCm);
-            dist = std::max(30.0, std::min(300.0, dist));
+            // Only left/right and height move; the distance, rotation and tilt stay as set.
+            Position placed;
+            const bool ok = placeAtGaze(head, fs.pos, placed);
             std::lock_guard<std::mutex> shared(m_sharedMutex);
-            m_requests.place = true;
-            m_requests.placePos = positionFromHead(head, dist);
+            if (ok) {
+                m_requests.place = true;
+                m_requests.placePos = placed;
+            } else {
+                m_requests.placeIgnored = true;
+            }
         }
     }
 
@@ -370,6 +375,8 @@ void Overlay::workerMain() {
     const std::string sysLocale = systemLocale();
 
     Config cfg;
+    Position loggedPos;
+    bool posLogged = false;
     uint64_t stamp = ~0ull;
     Clock::time_point lastCheck{};
     bool first = true;
@@ -418,6 +425,7 @@ void Overlay::workerMain() {
                 if (readFile(path, text)) ini.parse(text);
                 cfg.load(ini);
                 if (first) logf("hourVR %s, settings loaded (%s)", HOURVR_VERSION, s ? "file" : "defaults");
+                else logf("settings read again after a change");
             }
             first = false;
         }
@@ -440,6 +448,7 @@ void Overlay::workerMain() {
             logf("panel placed: x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f", req.placePos.xCm, req.placePos.yCm, req.placePos.distCm,
                  req.placePos.yawDeg, req.placePos.pitchDeg);
         }
+        if (req.placeIgnored) logf("placement ignored: the gaze does not reach the panel's distance");
         if (req.ack) alarm.acknowledge();
         if (req.republish) panelDrawn = false;
 
@@ -511,6 +520,14 @@ void Overlay::workerMain() {
             m_frame.ringing = ringing;
             m_frame.ringStart = ringStart;
             m_frame.pos = cfg.positionFor(game);
+            if (!posLogged || !(m_frame.pos == loggedPos)) {
+                // In the log: which position this game really uses, each time it changes.
+                loggedPos = m_frame.pos;
+                posLogged = true;
+                logf("position in use (%s): x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f",
+                     cfg.gamePos.count(toLower(game)) ? "own setting of this game" : "setting for all games", loggedPos.xCm, loggedPos.yCm,
+                     loggedPos.distCm, loggedPos.yawDeg, loggedPos.pitchDeg);
+            }
             m_frame.sizePercent = cfg.sizePercent;
             m_frame.keyToggle = cfg.keyToggle;
             m_frame.keyPlace = cfg.keyPlace;

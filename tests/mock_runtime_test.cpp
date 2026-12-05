@@ -809,15 +809,36 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     api.setKeys(nullptr, 0);
     submitFrame(api, mock);
     if (const auto* q = findQuad(mock, mock.spaceLocal)) {
-        const double dist = std::sqrt(0.50 * 0.50 + 0.70 * 0.70); // same distance as before
+        // Where the gaze meets the plane at the panel's distance: only x and y move.
         const hourvr::Vec3 gaze = hourvr::rotate(lookPose.q, hourvr::Vec3{0, 0, -1});
-        CHECK(std::fabs(q->pose.position.x - (0.10 + gaze.x * dist)) < 0.002);
-        CHECK(std::fabs(q->pose.position.y - (0.05 + gaze.y * dist)) < 0.002);
-        CHECK(std::fabs(q->pose.position.z - (0.00 + gaze.z * dist)) < 0.002);
+        const double t = (-0.70 - 0.0) / gaze.z;
+        CHECK(std::fabs(q->pose.position.x - (0.10 + gaze.x * t)) < 0.002);
+        CHECK(std::fabs(q->pose.position.y - (0.05 + gaze.y * t)) < 0.002);
+        CHECK(std::fabs(q->pose.position.z + 0.70) < 0.0005); // same distance as before
+        // Rotation and tilt stay as set in step 6b.
+        hourvr::Position kept;
+        kept.yawDeg = 30;
+        kept.pitchDeg = -60;
+        const hourvr::Vec3 wanted = hourvr::rotate(hourvr::poseFromPosition(kept).q, hourvr::Vec3{0, 0, 1});
         const hourvr::Quat qq{q->pose.orientation.x, q->pose.orientation.y, q->pose.orientation.z, q->pose.orientation.w};
         const hourvr::Vec3 normal = hourvr::rotate(qq, hourvr::Vec3{0, 0, 1});
-        CHECK(std::fabs(normal.x + gaze.x) < 0.01 && std::fabs(normal.y + gaze.y) < 0.01 && std::fabs(normal.z + gaze.z) < 0.01); // faces the head
+        CHECK(std::fabs(normal.x - wanted.x) < 0.01 && std::fabs(normal.y - wanted.y) < 0.01 && std::fabs(normal.z - wanted.z) < 0.01);
+        // Pressing the key again without moving the head leaves the panel where it is.
+        const XrCompositionLayerQuad before = *q;
+        api.setKeys(ctrlF11, 2);
+        for (int i = 0; i < 12; i++) {
+            submitFrame(api, mock);
+            Sleep(50);
+        }
+        api.setKeys(nullptr, 0);
+        submitFrame(api, mock);
+        if (const auto* q2 = findQuad(mock, mock.spaceLocal)) {
+            CHECK(std::fabs(q2->pose.position.x - before.pose.position.x) < 0.002);
+            CHECK(std::fabs(q2->pose.position.y - before.pose.position.y) < 0.002);
+            CHECK(std::fabs(q2->pose.position.z - before.pose.position.z) < 0.0005);
+        }
     }
+    CHECK(readIni().get("position:mock_runtime_test.exe", "distance_cm") == "70.0");
     CHECK(readIni().has("position:mock_runtime_test.exe", "x_cm")); // saved for this game only
     CHECK(!readIni().has("position", "x_cm") || readIni().get("position", "x_cm") == "0.0");
 

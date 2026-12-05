@@ -27,13 +27,14 @@ Le fichier téléchargé peut ensuite être supprimé : le programme est install
 | Touche | Effet |
 | --- | --- |
 | **Ctrl + Page suivante** (PageDown) | Affiche ou masque l'heure. Pendant une alarme : arrête l'alarme. |
-| **Ctrl + F11** | Pose l'heure à l'endroit que tu regardes, pour ce jeu. |
+| **Ctrl + F11** | Déplace l'heure à l'endroit que tu regardes, pour ce jeu (gauche / droite et hauteur ; la distance ne change pas). |
 
 Les deux touches se changent dans le programme.
 
 L'heure est fixe dans le cockpit, comme une montre posée sur le tableau de bord.
 Pour la placer : regarde l'endroit voulu et appuie sur **Ctrl + F11**. La position
-est gardée séparément pour chaque jeu.
+est gardée séparément pour chaque jeu : un jeu placé ainsi ne suit plus le réglage
+« Tous les jeux » de l'onglet Position, il a sa propre ligne dans la liste « Réglage pour ».
 
 ## Le programme de réglages
 
