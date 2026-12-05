@@ -434,36 +434,48 @@ static void testMenu() {
     // The menu opens on its row of tabs. Ctrl+Left/Right go from one tab to the other...
     MenuState menu;
     CHECK_EQ(menuItem(menu), -1);
-    CHECK_EQ(menuTabSize(0), 5);
+    CHECK_EQ(menuTabSize(0), 6);
     CHECK_EQ(menuTabSize(1), 3);
-    CHECK_EQ(menuTabSize(2), 0);
+    CHECK_EQ(menuTabSize(2), 2);
+    CHECK_EQ(menuTabSize(3), 0);
     menuMoveTab(menu, 1);
     CHECK_EQ(menu.tab, 1);
+    menuMoveTab(menu, 1);
+    CHECK_EQ(menu.tab, 2);
     menuMoveTab(menu, 1); // round
     CHECK_EQ(menu.tab, 0);
     menuMoveTab(menu, -1);
-    CHECK_EQ(menu.tab, 1);
-    menuMoveTab(menu, -1);
+    CHECK_EQ(menu.tab, 2);
+    menuMoveTab(menu, -2);
     CHECK_EQ(menu.tab, 0);
     // ...Ctrl+Down goes down into the options of the tab, Ctrl+Up back up.
     menuMoveRow(menu, 1);
     CHECK_EQ(menu.row, 1);
-    CHECK_EQ(menuItem(menu), 0); // left / right
-    menuMoveTab(menu, 1);        // on an option, left/right do not change the tab
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemCenter)); // the action "centre in front of me" comes first
+    menuMoveTab(menu, 1); // on an option, left/right do not change the tab
     CHECK_EQ(menu.tab, 0);
+    menuMoveRow(menu, 1);
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemX));
     menuMoveRow(menu, 4);
-    CHECK_EQ(menuItem(menu), 4); // tilt, the last option of the first tab
-    menuMoveRow(menu, 1);        // down from the last option: back on the tabs
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemPitch)); // tilt, the last option of the first tab
+    menuMoveRow(menu, 1); // down from the last option: back on the tabs
     CHECK_EQ(menu.row, 0);
-    menuMoveRow(menu, -1);       // up from the tabs: the last option
-    CHECK_EQ(menuItem(menu), 4);
-    menuMoveRow(menu, -5);
+    menuMoveRow(menu, -1); // up from the tabs: the last option
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemPitch));
+    menuMoveRow(menu, -6);
     CHECK_EQ(menu.row, 0);
     menuMoveTab(menu, 1);
     menuMoveRow(menu, 1);
-    CHECK_EQ(menuItem(menu), 5); // size, the first option of the second tab
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemSize)); // the first option of the second tab
     menuMoveRow(menu, 2);
-    CHECK_EQ(menuItem(menu), 7); // background
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemBackground)); // the last one of the second tab
+    menuMoveRow(menu, 1);
+    CHECK_EQ(menu.row, 0);
+    menuMoveTab(menu, 1);
+    menuMoveRow(menu, 1);
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemCenterButton)); // third tab: the controller button...
+    menuMoveRow(menu, 1);
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemMenuClose)); // ...and the seconds before the menu closes by itself
     menuMoveRow(menu, 1);
     CHECK_EQ(menu.row, 0);
     menuMoveRow(menu, 0);
@@ -472,34 +484,77 @@ static void testMenu() {
     // Ctrl+Right raises the value of the selected option, Ctrl+Left lowers it.
     Config cfg;
     Position pos;
-    CHECK_EQ(adjustFromMenu(0, 3, pos, cfg), static_cast<int>(kMenuPosition)); // left / right, half a centimetre per step
+    CHECK_EQ(adjustFromMenu(kItemX, 3, pos, cfg), static_cast<int>(kMenuPosition)); // left / right, half a centimetre per step
     CHECK_NEAR(pos.xCm, 1.5, 1e-9);
-    CHECK_EQ(adjustFromMenu(1, -2, pos, cfg), static_cast<int>(kMenuPosition)); // height
+    CHECK_EQ(adjustFromMenu(kItemY, -2, pos, cfg), static_cast<int>(kMenuPosition)); // height
     CHECK_NEAR(pos.yCm, -51.0, 1e-9);
-    CHECK_EQ(adjustFromMenu(1, 0, pos, cfg), static_cast<int>(kMenuNothing));
-    CHECK_EQ(adjustFromMenu(2, 4, pos, cfg), static_cast<int>(kMenuPosition)); // distance
+    CHECK_EQ(adjustFromMenu(kItemY, 0, pos, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustFromMenu(kItemDistance, 4, pos, cfg), static_cast<int>(kMenuPosition)); // distance
     CHECK_NEAR(pos.distCm, 72.0, 1e-9);
-    CHECK_EQ(adjustFromMenu(2, -1000, pos, cfg), static_cast<int>(kMenuPosition));
+    CHECK_EQ(adjustFromMenu(kItemDistance, -1000, pos, cfg), static_cast<int>(kMenuPosition));
     CHECK_NEAR(pos.distCm, 20.0, 1e-9); // never against the face
-    CHECK_EQ(adjustFromMenu(2, -1, pos, cfg), static_cast<int>(kMenuNothing)); // already at the limit
-    CHECK_EQ(adjustFromMenu(3, 4, pos, cfg), static_cast<int>(kMenuPosition)); // rotation
+    CHECK_EQ(adjustFromMenu(kItemDistance, -1, pos, cfg), static_cast<int>(kMenuNothing)); // already at the limit
+    CHECK_EQ(adjustFromMenu(kItemYaw, 4, pos, cfg), static_cast<int>(kMenuPosition)); // rotation
     CHECK_NEAR(pos.yawDeg, 2.0, 1e-9);
-    CHECK_EQ(adjustFromMenu(4, -2, pos, cfg), static_cast<int>(kMenuPosition)); // tilt
+    CHECK_EQ(adjustFromMenu(kItemPitch, -2, pos, cfg), static_cast<int>(kMenuPosition)); // tilt
     CHECK_NEAR(pos.pitchDeg, -25.0, 1e-9);
-    adjustFromMenu(4, -1000, pos, cfg);
+    adjustFromMenu(kItemPitch, -1000, pos, cfg);
     CHECK_NEAR(pos.pitchDeg, -90.0, 1e-9);
     CHECK_NEAR(pos.xCm, 1.5, 1e-9); // the other values are left alone
-    CHECK_EQ(adjustFromMenu(5, 5, pos, cfg), static_cast<int>(kMenuLook)); // size
+    CHECK_EQ(adjustFromMenu(kItemSize, 5, pos, cfg), static_cast<int>(kMenuLook)); // size
     CHECK_EQ(cfg.sizePercent, 45);
-    CHECK_EQ(adjustFromMenu(6, -30, pos, cfg), static_cast<int>(kMenuLook)); // brightness
+    CHECK_EQ(adjustFromMenu(kItemBrightness, -30, pos, cfg), static_cast<int>(kMenuLook)); // brightness
     CHECK_EQ(cfg.brightness, 70);
-    CHECK_EQ(adjustFromMenu(6, -1000, pos, cfg), static_cast<int>(kMenuLook));
+    CHECK_EQ(adjustFromMenu(kItemBrightness, -1000, pos, cfg), static_cast<int>(kMenuLook));
     CHECK_EQ(cfg.brightness, 10);
-    CHECK_EQ(adjustFromMenu(7, 10, pos, cfg), static_cast<int>(kMenuLook)); // background
+    CHECK_EQ(adjustFromMenu(kItemBackground, 10, pos, cfg), static_cast<int>(kMenuLook)); // background
     CHECK_EQ(cfg.bgOpacity, 70);
-    adjustFromMenu(7, 1000, pos, cfg);
+    adjustFromMenu(kItemBackground, 1000, pos, cfg);
     CHECK_EQ(cfg.bgOpacity, 100);
+    CHECK_EQ(adjustFromMenu(kItemMenuClose, 5, pos, cfg), static_cast<int>(kMenuLook)); // seconds before the menu closes
+    CHECK_EQ(cfg.menuCloseSeconds, 20);
+    adjustFromMenu(kItemMenuClose, 1000, pos, cfg);
+    CHECK_EQ(cfg.menuCloseSeconds, 99);
+    adjustFromMenu(kItemMenuClose, -1000, pos, cfg);
+    CHECK_EQ(cfg.menuCloseSeconds, 3);
     CHECK_EQ(adjustFromMenu(-1, 5, pos, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustFromMenu(kItemCenter, 5, pos, cfg), static_cast<int>(kMenuNothing)); // an action, done where the head is known
+    CHECK_EQ(adjustFromMenu(kItemCenterButton, 1, pos, cfg), static_cast<int>(kMenuNothing)); // chosen by pressing the button
+
+    // "Centre in front of me": straight ahead of where the player faces now, squarely facing them.
+    {
+        Position current;
+        current.xCm = 23;
+        current.yCm = -31;
+        current.distCm = 64;
+        current.yawDeg = 12;
+        current.pitchDeg = -17;
+        Position look;
+        look.yawDeg = 35; // the head, turned 35 degrees to the left and nodding
+        look.pitchDeg = -20;
+        Pose head;
+        head.q = poseFromPosition(look).q;
+        head.p = {0.2, 1.1, -0.3};
+        Pose place;
+        Position centred;
+        CHECK(centerOnHead(head, current, place, centred));
+        CHECK_NEAR(centred.xCm, 0.0, 1e-9);
+        CHECK_NEAR(centred.yawDeg, 0.0, 1e-9);
+        CHECK_NEAR(centred.yCm, -31.0, 1e-9); // height, distance and tilt stay
+        CHECK_NEAR(centred.distCm, 64.0, 1e-9);
+        CHECK_NEAR(centred.pitchDeg, -17.0, 1e-9);
+        CHECK_NEAR(place.p.x, 0.2, 1e-9);
+        // At eye level the panel would be exactly where the player looks, level with the horizon.
+        centred.yCm = 0;
+        const Pose panel = compose(place, poseFromPosition(centred));
+        const double yaw = 35 * 3.14159265358979323846 / 180.0;
+        CHECK_NEAR(panel.p.x, 0.2 - 0.64 * std::sin(yaw), 1e-9);
+        CHECK_NEAR(panel.p.y, 1.1, 1e-9);
+        CHECK_NEAR(panel.p.z, -0.3 - 0.64 * std::cos(yaw), 1e-9);
+        look.pitchDeg = 89; // looking straight up: no heading to take
+        head.q = poseFromPosition(look).q;
+        CHECK(!centerOnHead(head, current, place, centred));
+    }
     CHECK_EQ(adjustFromMenu(kMenuItems, 5, pos, cfg), static_cast<int>(kMenuNothing));
 
     // What the menu shows.
@@ -507,48 +562,137 @@ static void testMenu() {
     Position at;
     at.xCm = -12.5;
     MenuState where;
-    MenuText text = menuText("fr", where, at, shown);
+    MenuText text = menuText("fr", where, at, shown, 12);
     CHECK_EQ(text.tabs.size(), static_cast<size_t>(kMenuTabs));
     CHECK_EQ(text.tabs[0], std::string("Position"));
     CHECK_EQ(text.tabs[1], std::string("Affichage"));
-    CHECK_EQ(text.items.size(), static_cast<size_t>(5));
-    CHECK_EQ(text.items[0].first, std::string("Gauche / droite"));
-    CHECK_EQ(text.items[0].second, std::string("-12.5 cm"));
-    CHECK_EQ(text.items[1].second, std::string("-50.0 cm"));
-    CHECK_EQ(text.items[2].second, std::string("70.0 cm"));
-    CHECK_EQ(text.items[3].second, std::string("0.0\xC2\xB0"));
-    CHECK_EQ(text.items[4].first, std::string("Inclinaison"));
-    CHECK_EQ(text.items[4].second, std::string("-24.0\xC2\xB0"));
+    CHECK_EQ(text.tabs[2], std::string("Commandes"));
+    CHECK_EQ(text.items.size(), static_cast<size_t>(6));
+    CHECK_EQ(text.items[0].first, std::string("Centrer devant moi"));
+    CHECK_EQ(text.items[1].first, std::string("Gauche / droite"));
+    CHECK_EQ(text.items[1].second, std::string("-12.5 cm"));
+    CHECK_EQ(text.items[2].second, std::string("-50.0 cm"));
+    CHECK_EQ(text.items[3].second, std::string("70.0 cm"));
+    CHECK_EQ(text.items[4].second, std::string("0.0\xC2\xB0"));
+    CHECK_EQ(text.items[5].first, std::string("Inclinaison"));
+    CHECK_EQ(text.items[5].second, std::string("-24.0\xC2\xB0"));
     // On the tabs, the help says how to change tab and go down; on an option, how to choose and change.
     CHECK(text.help.find(" : onglet") != std::string::npos);
     CHECK(text.help.find(" : options") != std::string::npos);
-    CHECK(text.help.find("Ctrl + P : fermer") != std::string::npos);
+    CHECK(text.help.find("Ctrl + Subtract : fermer") != std::string::npos);
+    where.row = 1; // on the action
+    CHECK(menuText("fr", where, at, shown, 12).help.find(" : centrer") != std::string::npos);
     where.row = 2;
-    text = menuText("fr", where, at, shown);
+    text = menuText("fr", where, at, shown, 12);
     CHECK(text.help.find(" : choisir") != std::string::npos);
     CHECK(text.help.find(" : modifier") != std::string::npos);
-    CHECK(text.help.find("Ctrl + P : fermer") != std::string::npos);
+    CHECK(text.help.find("Ctrl + Subtract : fermer") != std::string::npos);
     where.tab = 1;
-    text = menuText("fr", where, at, shown);
+    text = menuText("fr", where, at, shown, 12);
     CHECK_EQ(text.items.size(), static_cast<size_t>(3));
+    CHECK_EQ(text.countdown, std::string("Fermeture dans 12 s"));
+    CHECK_EQ(menuText("fr", where, at, shown, -2).countdown, std::string("Fermeture dans 0 s"));
+    CHECK_EQ(menuText("en", where, at, shown, 7).countdown, std::string("Closes in 7 s"));
     CHECK_EQ(text.items[0].second, std::string("40 %"));
     CHECK_EQ(text.items[1].first, std::string("Luminosit\xC3\xA9"));
     CHECK_EQ(text.items[1].second, std::string("100 %"));
     CHECK_EQ(text.items[2].second, std::string("60 %"));
-    CHECK_EQ(menuText("en", where, at, shown).items[0].first, std::string("Size"));
-    CHECK_EQ(menuText("it", MenuState(), at, shown).items[1].first, std::string("Altezza"));
-    CHECK_EQ(menuText("de", where, at, shown).tabs[1], std::string("Display")); // unknown language: English
+    CHECK_EQ(menuText("en", where, at, shown, 12).items[0].first, std::string("Size"));
+    CHECK_EQ(menuText("it", MenuState(), at, shown, 12).items[2].first, std::string("Altezza"));
+    CHECK_EQ(menuText("de", where, at, shown, 12).tabs[1], std::string("Display")); // unknown language: English
+    // Third tab: the controller button that recentres, and the time before the menu closes.
+    {
+        MenuState third;
+        third.tab = 2;
+        third.row = 1;
+        MenuText t = menuText("fr", third, at, shown, 12);
+        CHECK_EQ(t.items.size(), static_cast<size_t>(2));
+        CHECK_EQ(t.items[0].first, std::string("Bouton de centrage"));
+        CHECK_EQ(t.items[0].second, std::string("aucun"));
+        CHECK_EQ(t.items[1].first, std::string("Fermeture du menu"));
+        CHECK_EQ(t.items[1].second, std::string("15 s"));
+        CHECK(t.help.find(" : choisir un bouton") != std::string::npos);
+        CHECK(t.help.find(" : aucun") != std::string::npos);
+        CHECK(t.help.find("Ctrl + Subtract : fermer") != std::string::npos);
+        third.learning = true; // Ctrl+Right was pressed: the menu waits for a button
+        CHECK_EQ(menuText("fr", third, at, shown, 12).items[0].second, std::string("appuie sur le bouton\xE2\x80\xA6"));
+        CHECK_EQ(menuText("en", third, at, shown, 12).items[0].second, std::string("press the button\xE2\x80\xA6"));
+        third.learning = false;
+        Config bound;
+        bound.centerButton.device = "{0123}";
+        bound.centerButton.button = 7; // Windows counts from 1
+        bound.centerButton.name = "FANATEC Wheel";
+        CHECK_EQ(menuText("fr", third, at, bound, 12).items[0].second, std::string("bouton 8 \xE2\x80\x93 FANATEC Wheel"));
+        CHECK_EQ(menuText("it", third, at, bound, 12).items[0].second, std::string("pulsante 8 \xE2\x80\x93 FANATEC Wheel"));
+        bound.centerButton.name = "MOZA AB9 FFB Base Joystick"; // a long name is cut short
+        CHECK_EQ(menuText("en", third, at, bound, 12).items[0].second, std::string("button 8 \xE2\x80\x93 MOZA AB9 FFB Bas\xE2\x80\xA6"));
+        bound.centerButton.name = "";
+        CHECK_EQ(menuText("fr", third, at, bound, 12).items[0].second, std::string("bouton 8"));
+        third.row = 2;
+        CHECK(menuText("fr", third, at, shown, 12).help.find(" : modifier") != std::string::npos);
+    }
+    // The controller button in the settings file: device, number (from 0), name.
+    {
+        PadButton b;
+        CHECK(parsePadButton("{6F1D2B60-D5A0-11CF-BFC7-444553540000}|7|FANATEC Wheel", b));
+        CHECK(b.valid());
+        CHECK_EQ(b.device, std::string("{6F1D2B60-D5A0-11CF-BFC7-444553540000}"));
+        CHECK_EQ(b.button, 7);
+        CHECK_EQ(b.name, std::string("FANATEC Wheel"));
+        CHECK_EQ(formatPadButton(b), std::string("{6F1D2B60-D5A0-11CF-BFC7-444553540000}|7|FANATEC Wheel"));
+        CHECK(parsePadButton(" {A} | 12 ", b)); // the name is optional
+        CHECK_EQ(b.button, 12);
+        CHECK_EQ(b.name, std::string(""));
+        CHECK(parsePadButton("", b)); // nothing: no button
+        CHECK(!b.valid());
+        CHECK_EQ(formatPadButton(b), std::string(""));
+        PadButton kept;
+        kept.device = "{A}";
+        kept.button = 3;
+        CHECK(!parsePadButton("{A}|x|name", kept));
+        CHECK(!parsePadButton("{A}", kept));
+        CHECK(!parsePadButton("|3|name", kept));
+        CHECK(!parsePadButton("{A}|999|name", kept));
+        CHECK_EQ(kept.button, 3); // a wrong text changes nothing
+        kept.name = "A|B\nC";  // a name cannot break the format
+        CHECK_EQ(formatPadButton(kept), std::string("{A}|3|A B C"));
+        Ini file;
+        file.parse("[general]\nbouton_centrer={A}|3|Volant\n");
+        Config c;
+        c.load(file);
+        CHECK(c.centerButton.valid());
+        CHECK_EQ(c.centerButton.button, 3);
+        Ini back;
+        c.store(back);
+        CHECK_EQ(back.get("general", "bouton_centrer"), std::string("{A}|3|Volant"));
+        file.parse("[general]\nbouton_centrer=n'importe quoi\n");
+        c.load(file);
+        CHECK(!c.centerButton.valid());
+        CHECK(!Config().centerButton.valid()); // no button until the player chooses one
+    }
     // The key shown is the one chosen in the settings program.
     Ini ini;
     ini.parse("[general]\ntouche_reglage=Ctrl+Alt+M\n");
     Config other;
     other.load(ini);
     CHECK(other.keyMenu == (Hotkey{true, true, false, 'M'}));
-    CHECK(menuText("fr", where, at, other).help.find("Ctrl + Alt + M : fermer") != std::string::npos);
-    CHECK(Config().keyMenu == (Hotkey{true, false, false, 'P'}));
+    CHECK(menuText("fr", where, at, other, 12).help.find("Ctrl + Alt + M : fermer") != std::string::npos);
+    CHECK(Config().keyMenu == (Hotkey{true, false, false, 0x6D}));  // Ctrl + numeric keypad minus
+    CHECK(Config().keyPlace == (Hotkey{true, false, false, 0x6B})); // Ctrl + numeric keypad plus
     Ini saved;
     Config().store(saved);
-    CHECK_EQ(saved.get("general", "touche_reglage"), std::string("Ctrl+P"));
+    CHECK_EQ(saved.get("general", "touche_reglage"), std::string("Ctrl+Subtract"));
+    CHECK_EQ(saved.get("general", "touche_placer"), std::string("Ctrl+Add"));
+    CHECK_EQ(saved.get("general", "menu_fermeture_s"), std::string("15"));
+    // The time before the menu closes by itself: 3 to 99 seconds.
+    Ini closing;
+    closing.parse("[general]\nmenu_fermeture_s=250\n");
+    other.load(closing);
+    CHECK_EQ(other.menuCloseSeconds, 99);
+    closing.parse("[general]\nmenu_fermeture_s=0\n");
+    other.load(closing);
+    CHECK_EQ(other.menuCloseSeconds, 3);
+    CHECK_EQ(Config().menuCloseSeconds, 15);
 }
 
 static void testSrgb() {

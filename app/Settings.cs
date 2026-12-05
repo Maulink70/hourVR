@@ -16,8 +16,8 @@ namespace HourVR
         public const string GamePositionPrefix = "position:";
 
         public const string DefaultToggleKey = "Ctrl+PageDown";
-        public const string DefaultPlaceKey = "Ctrl+F11";
-        public const string DefaultMenuKey = "Ctrl+P";
+        public const string DefaultPlaceKey = "Ctrl+Add";
+        public const string DefaultMenuKey = "Ctrl+Subtract";
         public const string DefaultFont = "Bahnschrift";
 
         public static void WriteDefaults(string path)
@@ -27,6 +27,7 @@ namespace HourVR
             ini.Set(General, "touche_afficher", DefaultToggleKey);
             ini.Set(General, "touche_placer", DefaultPlaceKey);
             ini.Set(General, "touche_reglage", DefaultMenuKey);
+            ini.Set(General, "menu_fermeture_s", "15");
             ini.Set(General, "format_24h", "1");
             ini.Set(General, "afficher_date", "1");
             ini.Set(General, "couleur", "#FFFFFF");

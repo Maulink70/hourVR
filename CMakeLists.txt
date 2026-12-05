@@ -24,13 +24,14 @@ if(WIN32)
     add_library(XR_APILAYER_MAULINK_hourvr SHARED
         layer/layer.cpp
         layer/platform.cpp
+        layer/pads_dinput.cpp
         layer/render_gdi.cpp
         layer/gfx_d3d11.cpp
         layer/gfx_d3d12.cpp)
     set_target_properties(XR_APILAYER_MAULINK_hourvr PROPERTIES PREFIX "")
     target_include_directories(XR_APILAYER_MAULINK_hourvr PRIVATE third_party/openxr)
     target_compile_definitions(XR_APILAYER_MAULINK_hourvr PRIVATE HOURVR_VERSION="${HOURVR_VERSION}")
-    target_link_libraries(XR_APILAYER_MAULINK_hourvr PRIVATE hourvr_core gdi32 user32 winmm)
+    target_link_libraries(XR_APILAYER_MAULINK_hourvr PRIVATE hourvr_core gdi32 user32 winmm dinput8 dxguid)
 
     # End-to-end test against a fake OpenXR runtime.
     add_executable(mock_runtime_test tests/mock_runtime_test.cpp)

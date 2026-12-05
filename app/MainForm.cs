@@ -61,7 +61,7 @@ namespace HourVR
         // Position tab
         private ComboBox cmbProfile;
         private Button btnDeleteProfile;
-        private NumericUpDown numX, numY, numDistance, numYaw, numPitch;
+        private NumericUpDown numX, numY, numDistance, numYaw, numPitch, numMenuClose;
         private Label lblPlaceHelp, lblProfileHint;
         private string profileToSelect; // set when the position shown must follow what the game uses
         // Program tab
@@ -477,15 +477,25 @@ namespace HourVR
             keyMenu.HotkeyChanged += delegate { Change(Settings.General, "touche_reglage", keyMenu.Hotkey); };
             page.Controls.Add(keyMenu);
             Hint(page, "clique, puis appuie", 342, y);
-            y += 30;
+            y += 29;
+
+            Caption(page, "Fermeture du menu", y);
+            numMenuClose = new NumericUpDown { Location = new Point(184, y), Size = new Size(74, 23), Minimum = 3, Maximum = 99 };
+            numMenuClose.ValueChanged += delegate
+            {
+                Change(Settings.General, "menu_fermeture_s", ((int)numMenuClose.Value).ToString(CultureInfo.InvariantCulture));
+            };
+            page.Controls.Add(numMenuClose);
+            Hint(page, "secondes sans touche (99 max)", 264, y);
+            y += 29;
 
             Caption(page, "Touche « poser ici »", y);
             keyPlace = new HotkeyBox { Location = new Point(184, y), Size = new Size(150, 23) };
             keyPlace.HotkeyChanged += delegate { Change(Settings.General, "touche_placer", keyPlace.Hotkey); };
             page.Controls.Add(keyPlace);
-            y += 32;
+            y += 30;
 
-            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 112), ForeColor = SystemColors.GrayText };
+            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 86), ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblPlaceHelp);
             return page;
         }
@@ -673,6 +683,7 @@ namespace HourVR
                 keyToggle.Hotkey = ini.Get(Settings.General, "touche_afficher", Settings.DefaultToggleKey);
                 keyPlace.Hotkey = ini.Get(Settings.General, "touche_placer", Settings.DefaultPlaceKey);
                 keyMenu.Hotkey = ini.Get(Settings.General, "touche_reglage", Settings.DefaultMenuKey);
+                numMenuClose.Value = ini.GetInt(Settings.General, "menu_fermeture_s", 15, 3, 99);
                 chkDate.Checked = ini.GetBool(Settings.General, "afficher_date", true);
                 chk24h.Checked = ini.GetBool(Settings.General, "format_24h", true);
                 trkSize.Value = ini.GetInt(Settings.General, "taille", 40, trkSize.Minimum, trkSize.Maximum);
@@ -725,12 +736,9 @@ namespace HourVR
                                   + "Quand elle sonne, un message rouge passe devant tes yeux, où que tu regardes. "
                                   + toggle + " l'arrête ; sinon elle s'arrête seule après la durée choisie.";
                 string menu = keyMenu.Hotkey.Length == 0 ? "la touche choisie" : keyMenu.Hotkey.Replace("+", " + ");
-                lblPlaceHelp.Text = "Tout se règle aussi dans le jeu, casque sur la tête : " + menu + " ouvre le menu. "
-                                  + "Ctrl + gauche / droite change d'onglet, Ctrl + bas descend dans les options, "
-                                  + "Ctrl + gauche / droite change la valeur, " + menu + " ferme. "
-                                  + place + " pose l'heure là où tu regardes.\r\n"
-                                  + "La position est gardée pour ce jeu et retrouvée à son prochain lancement "
-                                  + "(sinon celle de « Tous les jeux »). Les distances se comptent depuis ta tête.";
+                lblPlaceHelp.Text = "Dans le jeu : " + menu + " ouvre ou ferme le menu (Ctrl + flèches). On y centre l'heure "
+                                  + "et on y choisit le bouton du volant qui la recentre. " + place + " la pose là où tu regardes.\r\n"
+                                  + "La position est gardée pour ce jeu (sinon celle de « Tous les jeux »).";
             }
             finally
             {

@@ -37,7 +37,7 @@ struct PanelContent {
 
 const int kPanelWidth = 1024, kPanelHeight = 512;
 const int kBannerWidth = 1024, kBannerHeight = 256;
-const int kMenuWidth = 1024, kMenuHeight = 512;
+const int kMenuWidth = 1024, kMenuHeight = 576;
 
 // The adjustment menu: the row of tabs, the options of the tab shown with their values, a help line.
 struct MenuView {
@@ -46,8 +46,11 @@ struct MenuView {
     std::vector<std::pair<std::wstring, std::wstring>> items;
     int row = 0; // 0: the row of tabs is selected; 1 and more: an option
     std::wstring help;
+    std::wstring countdown; // small line at the very bottom
 
-    bool operator==(const MenuView& o) const { return tabs == o.tabs && tab == o.tab && items == o.items && row == o.row && help == o.help; }
+    bool operator==(const MenuView& o) const {
+        return tabs == o.tabs && tab == o.tab && items == o.items && row == o.row && help == o.help && countdown == o.countdown;
+    }
 };
 
 bool renderPanel(const PanelContent& content, const PixelFormat& fmt, Bitmap& out);

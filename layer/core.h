@@ -66,6 +66,20 @@ class HotkeyTrigger {
     bool m_wasDown = false;
 };
 
+// A button of a game controller (steering wheel, button box...): the device as Windows names it
+// for good on this PC, the button counted from 0, and the device's name for display.
+// Saved as "device|button|name"; empty when no button is chosen.
+struct PadButton {
+    std::string device;
+    int button = -1;
+    std::string name;
+
+    bool valid() const { return !device.empty() && button >= 0; }
+    bool operator==(const PadButton& o) const { return device == o.device && button == o.button && name == o.name; }
+};
+bool parsePadButton(const std::string& text, PadButton& out);
+std::string formatPadButton(const PadButton& b);
+
 // A key held down in the adjustment menu: one step at once, then a steady repeat, faster after
 // two seconds.
 class KeyRepeat {
@@ -96,8 +110,10 @@ struct Position {
 struct Config {
     bool visible = true;           // shown when a game starts; the key in the game only hides it for that session
     Hotkey keyToggle{true, false, false, 0x22}; // Ctrl+PageDown
-    Hotkey keyPlace{true, false, false, 0x7A};  // Ctrl+F11
-    Hotkey keyMenu{true, false, false, 0x50};   // Ctrl+P: the adjustment menu in the headset
+    Hotkey keyPlace{true, false, false, 0x6B};  // Ctrl+Add (numeric keypad +)
+    Hotkey keyMenu{true, false, false, 0x6D};   // Ctrl+Subtract (numeric keypad -): the adjustment menu in the headset
+    int menuCloseSeconds = 15;                  // the menu closes by itself after this long without a key (3..99)
+    PadButton centerButton;                     // controller button that puts the clock back in front of the player
     bool format24h = true;
     bool showDate = true;
     uint32_t textColor = 0xFFFFFF; // 0xRRGGBB
@@ -183,13 +199,26 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
 // Ctrl+Left/Right go from one tab to the other. Ctrl+Down goes down into the options of the
 // tab, Ctrl+Up back up; on an option, Ctrl+Left/Right change its value.
 // ---------------------------------------------------------------------------------------------
-// Options: 0 left/right, 1 height, 2 distance, 3 rotation, 4 tilt (tab "position");
-// 5 size, 6 brightness, 7 background (tab "display").
-const int kMenuItems = 8;
-const int kMenuTabs = 2;
+// Options of the tabs "position", "display" and "controls", in this order.
+enum MenuItemId {
+    kItemCenter = 0, // an action, not a value: puts the clock straight in front of the player
+    kItemX,
+    kItemY,
+    kItemDistance,
+    kItemYaw,
+    kItemPitch,
+    kItemSize,
+    kItemBrightness,
+    kItemBackground,
+    kItemCenterButton, // the controller button that recentres: right = choose it by pressing it, left = none
+    kItemMenuClose,    // seconds before the menu closes by itself
+    kMenuItems
+};
+const int kMenuTabs = 3;
 struct MenuState {
     int tab = 0;
     int row = 0; // 0: the row of tabs; 1 and more: an option of the tab
+    bool learning = false; // waiting for the controller button to be pressed
 };
 int menuTabSize(int tab);
 // Ctrl+Down (+) / Ctrl+Up (-): goes round, through the row of tabs.
@@ -205,8 +234,10 @@ struct MenuText {
     std::vector<std::string> tabs;
     std::vector<std::pair<std::string, std::string>> items; // options of the tab shown: name, value
     std::string help;
+    std::string countdown; // "closes in 12 s"
 };
-MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg);
+// "secondsLeft": what remains before the menu closes by itself.
+MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg, int secondsLeft);
 
 // ---------------------------------------------------------------------------------------------
 // Pose math (OpenXR conventions: right-handed, +Y up, -Z forward)
@@ -243,6 +274,10 @@ void storeAnchor(Ini& ini, const std::string& game, const Pose& anchor);
 // is usable yet.
 bool chooseAnchor(const Pose& head, bool hasSaved, const Pose& saved, Pose& anchor, bool& reused);
 Pose poseFromPosition(const Position& pos);
+// "Centre in front of me": the player's place becomes where the head is and the way it faces
+// now, and the panel goes straight ahead, squarely facing the player (no left/right offset, no
+// rotation); height, distance and tilt stay. False when the head looks almost straight up or down.
+bool centerOnHead(const Pose& head, const Position& current, Pose& anchor, Position& out);
 // Moves the panel to the point the head looks at, on the plane at the panel's current distance:
 // only left/right and height change; distance, rotation and tilt stay as they are.
 // False when the gaze does not reach that plane (looking sideways, or the head is beyond it).

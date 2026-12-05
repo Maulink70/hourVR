@@ -503,6 +503,7 @@ static bool capture(Mock& mock, const XrCompositionLayerQuad& quad, const std::w
 // ---------------------------------------------------------------------------------------------
 typedef void (*SetTimeFn)(const char*);
 typedef void (*SetKeysFn)(const int*, int);
+typedef void (*SetPadFn)(const char*, const char*, int);
 
 struct LayerApi {
     PFN_xrGetInstanceProcAddr gipa = nullptr;
@@ -513,6 +514,7 @@ struct LayerApi {
     PFN_xrDestroyInstance DestroyInstance = nullptr;
     SetTimeFn setTime = nullptr;
     SetKeysFn setKeys = nullptr;
+    SetPadFn setPad = nullptr;
 };
 
 static std::wstring g_dllDir, g_outDir;
@@ -599,7 +601,8 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     api.setKeys = reinterpret_cast<SetKeysFn>(reinterpret_cast<void*>(GetProcAddress(dll, "hourvr_test_set_keys")));
     auto negotiate = reinterpret_cast<XrResult(XRAPI_CALL*)(const XrNegotiateLoaderInfo*, const char*, XrNegotiateApiLayerRequest*)>(
         reinterpret_cast<void*>(GetProcAddress(dll, "xrNegotiateLoaderApiLayerInterface")));
-    REQUIRE(api.setTime && api.setKeys && negotiate);
+    api.setPad = reinterpret_cast<SetPadFn>(reinterpret_cast<void*>(GetProcAddress(dll, "hourvr_test_set_pad")));
+    REQUIRE(api.setTime && api.setKeys && api.setPad && negotiate);
 
     // The player: the head somewhere in the runtime's space, looking 40 degrees to the left and a little up.
     // The runtime's origin is NOT where the player sits; the panel must be counted from the player.
@@ -863,8 +866,8 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         }
     }
 
-    // 7. Ctrl+F11 places the panel where the player looks.
-    std::printf("- Ctrl+F11 placement\n");
+    // 7. The "place here" key (Ctrl+Add unless changed) places the panel where the player looks.
+    std::printf("- placement key\n");
     // The player has moved and looks 20 degrees to the left of straight ahead, 10 degrees down.
     hourvr::Position look;
     look.yawDeg = anchorHeading + 20;
@@ -873,8 +876,8 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     mock.head.orientation = {static_cast<float>(lookPose.q.x), static_cast<float>(lookPose.q.y), static_cast<float>(lookPose.q.z),
                              static_cast<float>(lookPose.q.w)};
     mock.head.position = {0.10f, 0.05f, 0.0f};
-    const int ctrlF11[] = {0x11, 0x7A};
-    api.setKeys(ctrlF11, 2);
+    const int ctrlPlus[] = {0x11, 0x6B}; // Ctrl + numeric keypad plus, the key unless changed
+    api.setKeys(ctrlPlus, 2);
     CHECK(pump(api, mock, [&] {
         const auto* q = findQuad(mock, mock.spaceLocal);
         return q && std::fabs(q->pose.position.x - panel1.pose.position.x) > 0.05f;
@@ -897,7 +900,7 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         CHECK(std::fabs(seen.p.z + startDist / 100.0) < 0.001);
         // Pressing the key again without moving the head leaves the panel where it is.
         const XrCompositionLayerQuad before = *q;
-        api.setKeys(ctrlF11, 2);
+        api.setKeys(ctrlPlus, 2);
         for (int i = 0; i < 12; i++) {
             submitFrame(api, mock);
             Sleep(50);
@@ -918,11 +921,11 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     CHECK(readIni().has("position:mock_runtime_test.exe", "x_cm")); // saved for this game only
     CHECK(!readIni().has("position", "x_cm") || readIni().get("position", "x_cm") == "0.0");
 
-    // 7b. The adjustment menu in the headset: Ctrl+P opens and closes it; a row of tabs at the top
+    // 7b. The adjustment menu in the headset: its key (Ctrl+Subtract unless changed) opens and closes it; a row of tabs at the top
     //     (Ctrl+Left/Right), Ctrl+Down into the options of the tab, Ctrl+Left/Right change the value.
     std::printf("- adjustment menu\n");
     {
-        const int ctrlP[] = {0x11, 0x50}, ctrlLeft[] = {0x11, 0x25}, ctrlUp[] = {0x11, 0x26}, ctrlRight[] = {0x11, 0x27},
+        const int ctrlMinus[] = {0x11, 0x6D} /* Ctrl + numeric keypad minus */, ctrlLeft[] = {0x11, 0x25}, ctrlUp[] = {0x11, 0x26}, ctrlRight[] = {0x11, 0x27},
                   ctrlDown[] = {0x11, 0x28};
         auto tap = [&](const int* keys) {
             api.setKeys(keys, 2);
@@ -944,13 +947,25 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         CHECK(findQuad(mock, mock.spaceView) == nullptr);
         tap(ctrlRight); // the arrows do nothing while the menu is closed
         tap(ctrlDown);
-        tap(ctrlP);
+        tap(ctrlMinus);
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
-        // The menu opens on its tabs. Down: the first option (left / right). One press to the right
-        // moves the clock half a centimetre, seen at once.
+        // The menu opens on its tabs. Down: the action "centre in front of me". Left or right does it:
+        // the clock goes straight ahead of where the player faces now (20 degrees to the left of the
+        // heading of the start), squarely facing them; height, distance and tilt stay.
+        hourvr::Pose anchor2 = anchor1;
+        anchor2.q = {0, std::sin((anchorHeading + 20) * kDeg / 2), 0, std::cos((anchorHeading + 20) * kDeg / 2)};
         tap(ctrlDown);
         tap(ctrlRight);
-        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, placedY, startDist, 30, -60)); }));
+        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor2, 0, placedY, startDist, 0, -60)); }));
+        if (const auto* q = findQuad(mock, mock.spaceLocal))
+            CHECK(sameDir(normalOf(q->pose.orientation), hourvr::rotate(panelPose(anchor2, 0, placedY, startDist, 0, -60).q, hourvr::Vec3{0, 0, 1})));
+        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "x_cm") == "0.0" && readIni().get(gameSec, "rotation_deg") == "0.0"; }));
+        CHECK(readIni().get("ancre:mock_runtime_test.exe", "cap_deg") == (keptPlace ? "30.0" : "60.0"));
+        CHECK(readIni().get(gameSec, "inclinaison_deg") == "-60.0");
+        // Next option (left / right): one press to the right moves the clock half a centimetre, seen at once.
+        tap(ctrlDown);
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor2, 0.5, placedY, startDist, 0, -60)); }));
         // Next option (height). A key held down repeats; the position is saved for this game shortly after.
         tap(ctrlDown);
         api.setKeys(ctrlRight, 2);
@@ -960,15 +975,15 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         }
         api.setKeys(nullptr, 0);
         submitFrame(api, mock);
-        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "x_cm") == text(placedX + 0.5) && readIni().get(gameSec, "y_cm") != text(placedY); }));
+        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "x_cm") == std::string("0.5") && readIni().get(gameSec, "y_cm") != text(placedY); }));
         const double raised = std::atof(readIni().get(gameSec, "y_cm").c_str());
         std::printf("  key held: %.1f cm\n", raised - placedY);
         CHECK(raised > placedY + 2.0 && raised < placedY + 15.0);
-        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, raised, startDist, 30, -60)); }));
+        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor2, 0.5, raised, startDist, 0, -60)); }));
         // Third option (distance): right = farther.
         tap(ctrlDown);
         tap(ctrlRight);
-        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, raised, startDist + 0.5, 30, -60)); }));
+        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor2, 0.5, raised, startDist + 0.5, 0, -60)); }));
         if (const auto* m = findQuad(mock, mock.spaceView)) {
             // Follows the head, above the centre of the view: it does not hide the clock being moved.
             CHECK(m->pose.position.y > 0.1f && std::fabs(m->pose.position.z + 1.0f) < 1e-4f);
@@ -996,7 +1011,7 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         tap(ctrlRight);
         CHECK(pump(api, mock, [&] {
             const auto* m = findQuad(mock, mock.spaceView);
-            return m && m->size.height < tall.size.height * 0.9f;
+            return m && m->size.height < tall.size.height * 0.95f;
         }));
         if (const auto* m = findQuad(mock, mock.spaceView)) {
             CHECK(std::fabs((m->pose.position.y + m->size.height / 2) - (tall.pose.position.y + tall.size.height / 2)) < 1e-4f);
@@ -1009,22 +1024,109 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
             return q && q->size.width > widthSmall * 1.01f;
         }));
         CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "distance_cm") == text(startDist + 0.5) && readIni().get("general", "taille") == "81"; }));
-        // Up: the tabs; up again goes round to the last option (background).
+        // Up: the tabs; up again goes round to the last option of this tab (the background).
         tap(ctrlUp);
         tap(ctrlUp);
         tap(ctrlRight);
         CHECK(pump(api, mock, [&] { return readIni().get("general", "fond_opacite") == "61"; }));
+        // Down: the tabs. Right: the third tab. Its first option is the controller button that recentres:
+        // right, then the first button pressed on a controller (a steering wheel, here a pretend one) is taken.
+        const char* padId = "{TEST-PAD}";
+        const char* padName = "Volant de test";
+        const std::string anchorSec = "ancre:mock_runtime_test.exe";
+        api.setPad(padId, padName, -1); // plugged in, nothing pressed
+        tap(ctrlDown);
+        tap(ctrlRight);
+        tap(ctrlDown);
+        CHECK(readIni().get("general", "bouton_centrer").empty());
+        tap(ctrlRight);
+        api.setPad(padId, padName, 7);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "bouton_centrer") == "{TEST-PAD}|7|Volant de test"; }));
+        const std::string headingBefore = readIni().get(anchorSec, "cap_deg");
+        Sleep(300); // the press that chose the button does not recentre
+        submitFrame(api, mock);
+        CHECK(readIni().get(anchorSec, "cap_deg") == headingBefore);
+        if (const auto* m = findQuad(mock, mock.spaceView)) REQUIRE(capture(mock, *m, prefix + L"9_menu_commandes.png", shot));
+        api.setPad(padId, padName, -1);
+        Sleep(150);
+        submitFrame(api, mock);
+        // The player sits somewhere else, facing 15 degrees to the right of the start, and presses the
+        // button: the clock comes back in front of them with every setting kept.
+        {
+            hourvr::Position seat;
+            seat.yawDeg = anchorHeading - 15;
+            seat.pitchDeg = 5;
+            const hourvr::Pose seatPose = hourvr::poseFromPosition(seat);
+            mock.head.orientation = {static_cast<float>(seatPose.q.x), static_cast<float>(seatPose.q.y), static_cast<float>(seatPose.q.z),
+                                     static_cast<float>(seatPose.q.w)};
+            mock.head.position = {0.20f, 0.10f, -0.10f};
+            submitFrame(api, mock);
+            const double tilt = std::atof(readIni().get(gameSec, "inclinaison_deg").c_str());
+            hourvr::Pose anchor3;
+            anchor3.p = {0.20, 0.10, -0.10};
+            anchor3.q = {0, std::sin((anchorHeading - 15) * kDeg / 2), 0, std::cos((anchorHeading - 15) * kDeg / 2)};
+            CHECK(!panelAt(panelPose(anchor3, 0.5, raised, startDist + 0.5, 0, tilt)));
+            api.setPad(padId, padName, 7);
+            CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor3, 0.5, raised, startDist + 0.5, 0, tilt)); }));
+            CHECK(pump(api, mock, [&] { return readIni().get(anchorSec, "cap_deg") == text(anchorHeading - 15); }));
+            CHECK(readIni().get(gameSec, "x_cm") == std::string("0.5")); // the settings are kept
+            CHECK(readIni().get(gameSec, "rotation_deg") == "0.0");
+            api.setPad(padId, padName, -1);
+            Sleep(150);
+            submitFrame(api, mock);
+            // Held down or pressed once: one recentring per press.
+            mock.head.position = {0.50f, 0.10f, -0.10f};
+            submitFrame(api, mock);
+            Sleep(200);
+            submitFrame(api, mock);
+            CHECK(panelAt(panelPose(anchor3, 0.5, raised, startDist + 0.5, 0, tilt)));
+        }
+        // Left on that option: no button any more.
+        tap(ctrlLeft);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "bouton_centrer").empty(); }));
+        api.setPad(padId, padName, 7);
+        Sleep(300);
+        submitFrame(api, mock);
+        api.setPad(nullptr, nullptr, -1);
+        // Next option: the seconds before the menu closes by itself.
+        tap(ctrlDown);
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "menu_fermeture_s") == "16"; }));
         // The key closes the menu; the arrows then do nothing.
         CHECK(findQuad(mock, mock.spaceView) != nullptr);
-        tap(ctrlP);
+        tap(ctrlMinus);
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
         tap(ctrlRight);
         Sleep(900);
         submitFrame(api, mock);
         CHECK(readIni().get("general", "fond_opacite") == "61");
-        CHECK(readIni().get(gameSec, "x_cm") == text(placedX + 0.5));
+        CHECK(readIni().get(gameSec, "x_cm") == std::string("0.5"));
         CHECK(readIni().get("general", "luminosite", "100") == "100");
         CHECK(readIni().get("position", "x_cm", "0.0") == "0.0"); // the setting for all games is not touched
+
+        // Left alone, the menu closes by itself after the chosen time; a key starts the count again.
+        {
+            hourvr::Ini ini = readIni();
+            ini.set("general", "menu_fermeture_s", "3");
+            writeIni(ini.serialize());
+        }
+        Sleep(700); // the settings are read again
+        submitFrame(api, mock);
+        tap(ctrlMinus);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
+        Sleep(1800);
+        submitFrame(api, mock);
+        CHECK(findQuad(mock, mock.spaceView) != nullptr);
+        tap(ctrlDown); // the count starts again from here
+        const DWORD keyAt = GetTickCount();
+        Sleep(1800);
+        submitFrame(api, mock);
+        CHECK(findQuad(mock, mock.spaceView) != nullptr); // 3.6 s after opening: still there thanks to the key
+        if (const auto* m = findQuad(mock, mock.spaceView)) REQUIRE(capture(mock, *m, prefix + L"8_menu_decompte.png", shot));
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }, 4000));
+        const DWORD closedAfter = GetTickCount() - keyAt;
+        std::printf("  closed by itself %.1f s after the last key\n", closedAfter / 1000.0);
+        CHECK(closedAfter > 2500 && closedAfter < 4500);
     }
 
     // 8. Size, colour and font changed in the settings program while the game runs.

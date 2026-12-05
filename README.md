@@ -27,9 +27,9 @@ Le fichier téléchargé peut ensuite être supprimé : le programme est install
 | Touche | Effet |
 | --- | --- |
 | **Ctrl + Page suivante** (PageDown) | Masque ou réaffiche l'heure, jusqu'à la fin de la partie. Pendant une alarme : arrête l'alarme. |
-| **Ctrl + F11** | Déplace l'heure à l'endroit que tu regardes, pour ce jeu (gauche / droite et hauteur ; la distance ne change pas). |
+| **Ctrl + +** (pavé numérique, « Add ») | Déplace l'heure à l'endroit que tu regardes, pour ce jeu (gauche / droite et hauteur ; la distance ne change pas). |
 
-| **Ctrl + P** | Ouvre ou ferme le menu de réglage dans le casque. |
+| **Ctrl + −** (pavé numérique, « Subtract ») | Ouvre ou ferme le menu de réglage dans le casque. |
 | **Ctrl + ← / →** | Menu ouvert : change d'onglet, ou change la valeur de l'option choisie. |
 | **Ctrl + ↑ / ↓** | Menu ouvert : monte ou descend d'une ligne. |
 
@@ -37,15 +37,32 @@ Les touches se changent dans le programme (sauf les flèches).
 
 ### Régler sans enlever le casque
 
-**Ctrl + P** affiche un petit menu en haut de la vue. Il s'ouvre sur ses deux onglets :
+**Ctrl + −** (pavé numérique) affiche un petit menu en haut de la vue. Il s'ouvre sur ses trois onglets :
 
-- **Position** : gauche / droite, hauteur, distance, rotation, inclinaison ;
-- **Affichage** : taille, luminosité, fond sombre.
+- **Position** : centrer devant moi, gauche / droite, hauteur, distance, rotation, inclinaison ;
+- **Affichage** : taille, luminosité, fond sombre ;
+- **Commandes** : bouton de centrage (volant, manette…), délai de fermeture du menu.
 
 **Ctrl + ← / →** passe d'un onglet à l'autre. **Ctrl + ↓** descend dans les options de
 l'onglet ; sur une option, **Ctrl + ← / →** change sa valeur (garder la touche enfoncée va
-plus vite). **Ctrl + ↑** remonte jusqu'aux onglets. **Ctrl + P** ferme le menu ; il se ferme
-aussi tout seul après 15 secondes sans touche.
+plus vite). **Ctrl + ↑** remonte jusqu'aux onglets.
+
+**Ctrl + −** referme le menu. Sans touche, il se ferme tout seul après le délai choisi
+(15 secondes au départ, 99 au maximum) : un petit décompte en bas du menu montre le temps
+restant et repart à chaque touche. Le délai se règle dans le menu lui-même ou dans le
+programme, onglet Position.
+
+**Centrer devant moi** (première ligne de l'onglet Position) : regarde droit devant toi et
+appuie sur **Ctrl + ←** ou **→**. L'heure se place pile en face, bien de face ; la hauteur,
+la distance et l'inclinaison ne changent pas. Tu peux ensuite la décaler à gauche ou à droite.
+
+**Bouton de centrage** (onglet Commandes) : un bouton du volant, d'une manette des gaz ou
+de tout autre contrôleur de jeu remet l'heure devant toi, par exemple le même bouton que le
+recentrage de la vue du jeu. Pour le choisir : sur la ligne « Bouton de centrage », appuie sur
+**Ctrl + →**, puis sur le bouton voulu (**Ctrl + ←** : aucun bouton). Ensuite, installe-toi,
+regarde droit devant et appuie sur ce bouton : l'heure se replace par rapport à ta tête, avec
+tous tes réglages (décalage, hauteur, distance, inclinaison) conservés. Le menu n'a pas
+besoin d'être ouvert.
 
 Le résultat se voit tout de suite. La position est enregistrée pour ce jeu et retrouvée à
 son prochain lancement ; la taille, la luminosité et le fond valent pour tous les jeux.

@@ -272,7 +272,8 @@ bool renderMenu(const MenuView& menu, const PixelFormat& fmt, Bitmap& out) {
         line.selected = selected;
         lines.push_back(line);
     }
-    lines.push_back({menu.help, 30, 56, 0xA8B2BE, FW_NORMAL});
+    lines.push_back({menu.help, 30, 50, 0xA8B2BE, FW_NORMAL});
+    if (!menu.countdown.empty()) lines.push_back({menu.countdown, 26, 36, 0x7E8894, FW_NORMAL});
     // Always the same font: it has the arrows, whatever font was chosen for the clock.
     return renderLines(lines, L"Segoe UI", kMenuWidth, kMenuHeight, 36, 10, 10, 88, fmt, out);
 }

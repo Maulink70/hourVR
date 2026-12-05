@@ -253,6 +253,31 @@ std::string formatHotkey(const Hotkey& hk) {
     return s;
 }
 
+bool parsePadButton(const std::string& text, PadButton& out) {
+    PadButton b;
+    const std::string t = trim(text);
+    if (t.empty()) {
+        out = b; // no button
+        return true;
+    }
+    const size_t first = t.find('|');
+    const size_t second = first == std::string::npos ? std::string::npos : t.find('|', first + 1);
+    if (first == std::string::npos || first == 0) return false;
+    b.device = trim(t.substr(0, first));
+    const std::string number = second == std::string::npos ? t.substr(first + 1) : t.substr(first + 1, second - first - 1);
+    if (!parseInt(trim(number), b.button) || b.button < 0 || b.button > 255 || b.device.empty()) return false;
+    if (second != std::string::npos) b.name = trim(t.substr(second + 1));
+    out = b;
+    return true;
+}
+
+std::string formatPadButton(const PadButton& b) {
+    if (!b.valid()) return "";
+    std::string name;
+    for (char c : b.name) name += (c == '|' || c == '\r' || c == '\n') ? ' ' : c;
+    return b.device + "|" + std::to_string(b.button) + "|" + trim(name);
+}
+
 int KeyRepeat::poll(bool down, int64_t nowMs) {
     if (!down) {
         m_down = false;
@@ -356,6 +381,8 @@ void Config::load(const Ini& ini) {
     if (!parseHotkey(ini.get(g, "touche_afficher", formatHotkey(def.keyToggle)), keyToggle)) keyToggle = def.keyToggle;
     if (!parseHotkey(ini.get(g, "touche_placer", formatHotkey(def.keyPlace)), keyPlace)) keyPlace = def.keyPlace;
     if (!parseHotkey(ini.get(g, "touche_reglage", formatHotkey(def.keyMenu)), keyMenu)) keyMenu = def.keyMenu;
+    menuCloseSeconds = getInt(ini, g, "menu_fermeture_s", def.menuCloseSeconds, 3, 99);
+    if (!parsePadButton(ini.get(g, "bouton_centrer"), centerButton)) centerButton = PadButton();
     format24h = getBool(ini, g, "format_24h", def.format24h);
     showDate = getBool(ini, g, "afficher_date", def.showDate);
     if (!parseColor(ini.get(g, "couleur"), textColor)) textColor = def.textColor;
@@ -392,6 +419,8 @@ void Config::store(Ini& ini) const {
     ini.set(g, "touche_afficher", formatHotkey(keyToggle));
     ini.set(g, "touche_placer", formatHotkey(keyPlace));
     ini.set(g, "touche_reglage", formatHotkey(keyMenu));
+    ini.set(g, "menu_fermeture_s", std::to_string(menuCloseSeconds));
+    ini.set(g, "bouton_centrer", formatPadButton(centerButton));
     ini.set(g, "format_24h", format24h ? "1" : "0");
     ini.set(g, "afficher_date", showDate ? "1" : "0");
     char color[16];
@@ -602,7 +631,7 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
 // Adjustment menu
 // ---------------------------------------------------------------------------------------------
 namespace {
-const int kTabFirst[kMenuTabs + 1] = {0, 5, kMenuItems}; // first option of each tab
+const int kTabFirst[kMenuTabs + 1] = {kItemCenter, kItemSize, kItemCenterButton, kMenuItems}; // first option of each tab
 int wrap(int v, int n) {
     v %= n;
     return v < 0 ? v + n : v;
@@ -631,42 +660,46 @@ int menuItem(const MenuState& state) {
 int adjustFromMenu(int item, int steps, Position& pos, Config& cfg) {
     if (steps == 0) return kMenuNothing;
     const Position before = pos;
-    const int size = cfg.sizePercent, brightness = cfg.brightness, background = cfg.bgOpacity;
+    const int size = cfg.sizePercent, brightness = cfg.brightness, background = cfg.bgOpacity, closing = cfg.menuCloseSeconds;
     switch (item) {
-    case 0:
+    case kItemX:
         pos.xCm = clampD(pos.xCm + 0.5 * steps, -300, 300);
         break;
-    case 1:
+    case kItemY:
         pos.yCm = clampD(pos.yCm + 0.5 * steps, -300, 300);
         break;
-    case 2:
+    case kItemDistance:
         pos.distCm = clampD(pos.distCm + 0.5 * steps, 20, 300); // never against the face
         break;
-    case 3:
+    case kItemYaw:
         pos.yawDeg = clampD(pos.yawDeg + 0.5 * steps, -180, 180);
         break;
-    case 4:
+    case kItemPitch:
         pos.pitchDeg = clampD(pos.pitchDeg + 0.5 * steps, -90, 90);
         break;
-    case 5:
+    case kItemSize:
         cfg.sizePercent = clampInt(cfg.sizePercent + steps, 20, 400);
         break;
-    case 6:
+    case kItemBrightness:
         cfg.brightness = clampInt(cfg.brightness + steps, 10, 100);
         break;
-    case 7:
+    case kItemBackground:
         cfg.bgOpacity = clampInt(cfg.bgOpacity + steps, 0, 100);
         break;
-    default:
+    case kItemMenuClose:
+        cfg.menuCloseSeconds = clampInt(cfg.menuCloseSeconds + steps, 3, 99);
+        break;
+    default: // the row of tabs, or an action ("centre in front of me", the controller button): done by the caller
         return kMenuNothing;
     }
     int changed = kMenuNothing;
     if (!(pos == before)) changed |= kMenuPosition;
-    if (cfg.sizePercent != size || cfg.brightness != brightness || cfg.bgOpacity != background) changed |= kMenuLook;
+    if (cfg.sizePercent != size || cfg.brightness != brightness || cfg.bgOpacity != background || cfg.menuCloseSeconds != closing)
+        changed |= kMenuLook;
     return changed;
 }
 
-MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg) {
+MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg, int secondsLeft) {
     struct Texts {
         const char* tabs[kMenuTabs];
         const char* names[kMenuItems];
@@ -675,23 +708,51 @@ MenuText menuText(const std::string& lang, const MenuState& state, const Positio
         const char* choose;
         const char* change;
         const char* close;
+        const char* closesIn;
+        const char* center; // what left/right do on the action "centre in front of me"
+        const char* none;   // no controller button chosen
+        const char* press;  // waiting for the button
+        const char* button; // "button 12"
+        const char* pick;   // what right does on the controller button
+        const char* clear;  // what left does there
     };
-    static const Texts fr = {{"Position", "Affichage"},
-                             {"Gauche / droite", "Hauteur", "Distance", "Rotation", "Inclinaison", "Taille", "Luminosit\xC3\xA9", "Fond sombre"},
-                             "onglet", "options", "choisir", "modifier", "fermer"};
-    static const Texts it = {{"Posizione", "Aspetto"},
-                             {"Sinistra / destra", "Altezza", "Distanza", "Rotazione", "Inclinazione", "Dimensione", "Luminosit\xC3\xA0",
-                              "Sfondo scuro"},
-                             "scheda", "opzioni", "scegliere", "modificare", "chiudere"};
-    static const Texts en = {{"Position", "Display"},
-                             {"Left / right", "Height", "Distance", "Rotation", "Tilt", "Size", "Brightness", "Dark background"},
-                             "tab", "options", "choose", "change", "close"};
+    static const Texts fr = {{"Position", "Affichage", "Commandes"},
+                             {"Centrer devant moi", "Gauche / droite", "Hauteur", "Distance", "Rotation", "Inclinaison", "Taille",
+                              "Luminosit\xC3\xA9", "Fond sombre", "Bouton de centrage", "Fermeture du menu"},
+                             "onglet", "options", "choisir", "modifier", "fermer", "Fermeture dans", "centrer",
+                             "aucun", "appuie sur le bouton\xE2\x80\xA6", "bouton", "choisir un bouton", "aucun"};
+    static const Texts it = {{"Posizione", "Aspetto", "Comandi"},
+                             {"Centrare davanti a me", "Sinistra / destra", "Altezza", "Distanza", "Rotazione", "Inclinazione", "Dimensione",
+                              "Luminosit\xC3\xA0", "Sfondo scuro", "Pulsante per centrare", "Chiusura del menu"},
+                             "scheda", "opzioni", "scegliere", "modificare", "chiudere", "Chiusura tra", "centrare",
+                             "nessuno", "premi il pulsante\xE2\x80\xA6", "pulsante", "scegliere un pulsante", "nessuno"};
+    static const Texts en = {{"Position", "Display", "Controls"},
+                             {"Centre in front of me", "Left / right", "Height", "Distance", "Rotation", "Tilt", "Size", "Brightness",
+                              "Dark background", "Centring button", "Menu closes after"},
+                             "tab", "options", "choose", "change", "close", "Closes in", "centre",
+                             "none", "press the button\xE2\x80\xA6", "button", "choose a button", "none"};
     const Texts& t = lang == "fr" ? fr : lang == "it" ? it : en;
     const std::string cm = " cm", deg = "\xC2\xB0", pct = " %";
-    const std::string values[kMenuItems] = {fmtDouble(pos.xCm) + cm,           fmtDouble(pos.yCm) + cm,
+    // The controller button: its number as Windows shows it (from 1), then the device, shortened.
+    std::string buttonText = t.none;
+    if (state.learning) {
+        buttonText = t.press;
+    } else if (cfg.centerButton.valid()) {
+        buttonText = std::string(t.button) + " " + std::to_string(cfg.centerButton.button + 1);
+        std::string device = cfg.centerButton.name;
+        if (device.size() > 16) {
+            size_t cutAt = 16;
+            while (cutAt > 0 && (static_cast<unsigned char>(device[cutAt]) & 0xC0) == 0x80) cutAt--; // not inside a character
+            device = trim(device.substr(0, cutAt)) + "\xE2\x80\xA6";
+        }
+        if (!device.empty()) buttonText += " \xE2\x80\x93 " + device;
+    }
+    const std::string values[kMenuItems] = {"\xE2\x86\x90 \xE2\x86\x92", // the action: the two arrows
+                                            fmtDouble(pos.xCm) + cm,           fmtDouble(pos.yCm) + cm,
                                             fmtDouble(pos.distCm) + cm,        fmtDouble(pos.yawDeg) + deg,
                                             fmtDouble(pos.pitchDeg) + deg,     std::to_string(cfg.sizePercent) + pct,
-                                            std::to_string(cfg.brightness) + pct, std::to_string(cfg.bgOpacity) + pct};
+                                            std::to_string(cfg.brightness) + pct, std::to_string(cfg.bgOpacity) + pct,
+                                            buttonText,                        std::to_string(cfg.menuCloseSeconds) + " s"};
     MenuText out;
     for (const char* name : t.tabs) out.tabs.push_back(name);
     const int tab = clampInt(state.tab, 0, kMenuTabs - 1);
@@ -702,8 +763,12 @@ MenuText menuText(const std::string& lang, const MenuState& state, const Positio
     const std::string dot = "  \xC2\xB7  ", leftRight = "Ctrl + \xE2\x86\x90 \xE2\x86\x92 : ";
     if (state.row == 0)
         out.help = leftRight + t.tab + dot + "Ctrl + \xE2\x86\x93 : " + t.options + dot + key + " : " + t.close;
+    else if (menuItem(state) == kItemCenterButton)
+        out.help = std::string("Ctrl + \xE2\x86\x92 : ") + t.pick + dot + "Ctrl + \xE2\x86\x90 : " + t.clear + dot + key + " : " + t.close;
     else
-        out.help = std::string("Ctrl + \xE2\x86\x91 \xE2\x86\x93 : ") + t.choose + dot + leftRight + t.change + dot + key + " : " + t.close;
+        out.help = std::string("Ctrl + \xE2\x86\x91 \xE2\x86\x93 : ") + t.choose + dot + leftRight +
+                   (menuItem(state) == kItemCenter ? t.center : t.change) + dot + key + " : " + t.close;
+    out.countdown = std::string(t.closesIn) + " " + std::to_string(std::max(0, secondsLeft)) + " s";
     return out;
 }
 
@@ -808,6 +873,16 @@ Pose poseFromPosition(const Position& pos) {
     p.q = mul(qYaw, qPitch);
     p.p = {pos.xCm / 100.0, pos.yCm / 100.0, -pos.distCm / 100.0};
     return p;
+}
+
+bool centerOnHead(const Pose& head, const Position& current, Pose& anchor, Position& out) {
+    Pose place;
+    if (!anchorFromHead(head, place)) return false;
+    anchor = place;
+    out = current;
+    out.xCm = 0.0;
+    out.yawDeg = 0.0;
+    return true;
 }
 
 bool placeAtGaze(const Pose& head, const Position& current, Position& out) {
