@@ -149,6 +149,17 @@ namespace HourVR
             sections.RemoveAll(s => s.Name == n);
         }
 
+        /// <summary>Replaces a section by the one of the same name in another file.</summary>
+        public void CopySectionFrom(IniFile other, string section)
+        {
+            Section source = other.Find(section);
+            if (source == null) return;
+            RemoveSection(section);
+            var copy = new Section { Name = source.Name };
+            copy.Entries.AddRange(source.Entries);
+            sections.Add(copy);
+        }
+
         public List<string> SectionNames()
         {
             var names = new List<string>();

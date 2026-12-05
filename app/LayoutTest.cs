@@ -69,6 +69,18 @@ namespace HourVR
                 report.AppendLine(e.ToString());
                 problems++;
             }
+            // The backup of the profiles, on made-up settings: saved, read back, restored.
+            string backup;
+            try
+            {
+                backup = Backup.SelfTest();
+            }
+            catch (Exception e)
+            {
+                backup = e.Message;
+            }
+            report.AppendLine("sauvegarde des profils : " + (backup ?? "ok"));
+            if (backup != null) problems++;
             report.AppendLine(problems == 0 ? "layout: ok" : "layout: " + problems + " problem(s)");
             try
             {

@@ -85,9 +85,21 @@ elle est pile en face.
 - **Alarme** : heure de l'alarme (ou « sonner dans 30 min »), message, son, répétition.
   Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.
   Quand elle sonne, un message rouge passe devant tes yeux.
-- **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu ; touches du
-  menu en jeu et de « poser ici ».
-- **Programme** : mises à jour, réparation, désactivation complète, désinstallation.
+- **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu ; touche
+  « centrer », touches du menu en jeu et de « poser ici ».
+- **Programme** : mises à jour, réparation, désactivation complète, désinstallation,
+  sauvegarde et restauration des profils.
+
+### Sauvegarder ses profils
+
+Pour retrouver ses réglages après une réinstallation de Windows, par exemple : onglet
+**Programme**, **Sauvegarder les profils…**. Une liste montre tous les profils (chaque jeu
+réglé, la position « Tous les jeux », les réglages généraux), tous cochés au départ ; décoche
+ceux à laisser de côté, puis choisis où enregistrer le fichier (`hourVR-profils.ini`). Garde
+ce fichier ailleurs que sur le disque qui sera effacé.
+
+**Restaurer des profils…** fait l'inverse : choisis le fichier, coche ce qu'il faut
+reprendre. Chaque profil repris remplace celui du même nom ; le reste ne change pas.
 
 Les réglages s'appliquent tout de suite, même pendant que le jeu tourne.
 Le programme n'a pas besoin de rester ouvert.

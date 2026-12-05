@@ -37,6 +37,7 @@ bool g_diTried = false;
 std::vector<Device> g_devices;
 std::chrono::steady_clock::time_point g_lastListing{};
 bool g_listed = false;
+std::chrono::steady_clock::time_point g_learnStart{};
 
 // Test hook: one pretend controller.
 std::mutex g_testMutex;
@@ -175,8 +176,14 @@ void padsLearnBegin() {
         }
     }
     listDevices();
-    // Buttons held now (a switch left on, for instance) do not count: only a new press does.
-    for (Device& device : g_devices) device.hasSeen = readButtons(device, device.seen);
+    // Buttons held now (a switch left on, for instance) do not count: only a new press does. A device
+    // just opened may answer "nothing pressed" for a moment, so what is held is watched for a short
+    // while (see padsLearnPoll) before any press is taken.
+    g_learnStart = std::chrono::steady_clock::now();
+    for (Device& device : g_devices) {
+        std::memset(device.seen, 0, sizeof(device.seen));
+        device.hasSeen = readButtons(device, device.seen);
+    }
 }
 
 bool padsLearnPoll(PadButton& pressed) {
@@ -194,9 +201,15 @@ bool padsLearnPoll(PadButton& pressed) {
         }
     }
     bool found = false;
+    const bool settling = std::chrono::steady_clock::now() - g_learnStart < std::chrono::milliseconds(400);
     for (Device& device : g_devices) {
         bool down[kButtons];
         if (!readButtons(device, down)) continue;
+        if (settling) { // everything down during this time counts as held: it must be released, then pressed
+            for (int i = 0; i < kButtons; i++) device.seen[i] = (device.hasSeen && device.seen[i]) || down[i];
+            device.hasSeen = true;
+            continue;
+        }
         for (int i = 0; i < kButtons; i++) {
             if (!found && device.hasSeen && down[i] && !device.seen[i]) {
                 pressed.device = device.id;

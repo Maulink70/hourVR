@@ -465,6 +465,11 @@ namespace HourVR
                     file.Set(Settings.General, "bouton_centrer", keyCenter.Button);
                 });
             };
+            keyCenter.Taken += delegate
+            {
+                string shown = keyCenter.Shown;
+                SetStatus(shown.Length == 0 ? "Touche « centrer » : aucune." : "Touche « centrer » enregistrée : " + shown + ".");
+            };
             page.Controls.Add(keyCenter);
             y += 31;
             numY = PositionField(page, "Hauteur", "cm", "0 = hauteur des yeux", y, -300, 300, "y_cm");
@@ -565,6 +570,15 @@ namespace HourVR
             var uninstall = new Button { Text = "Désinstaller hourVR", Location = new Point(214, y), Size = new Size(190, 30) };
             uninstall.Click += delegate { Uninstall(); };
             page.Controls.Add(uninstall);
+            y += 40;
+
+            // The profiles in a file, to bring them back after a new installation of Windows for instance.
+            var save = new Button { Text = "Sauvegarder les profils…", Location = new Point(16, y), Size = new Size(190, 30) };
+            save.Click += delegate { SaveProfiles(); };
+            page.Controls.Add(save);
+            var restore = new Button { Text = "Restaurer des profils…", Location = new Point(214, y), Size = new Size(190, 30) };
+            restore.Click += delegate { RestoreProfiles(); };
+            page.Controls.Add(restore);
             y += 40;
 
             var folder = new LinkLabel { Text = "Ouvrir le dossier de hourVR (réglages, journal)", Location = new Point(16, y), AutoSize = true };
@@ -1029,6 +1043,88 @@ namespace HourVR
                 {
                 }
             });
+        }
+
+        private void SaveProfiles()
+        {
+            try
+            {
+                IniFile current = IniFile.Load(iniPath);
+                List<BackupItem> items = Backup.Items(current);
+                if (items.Count == 0)
+                {
+                    SetStatus("Rien à sauvegarder pour l'instant.");
+                    return;
+                }
+                List<BackupItem> chosen;
+                const string intro = "Coche les profils à mettre dans le fichier de sauvegarde. Tout est coché au départ : "
+                                   + "décoche ce que tu ne veux pas garder.";
+                using (var dialog = new BackupDialog("Sauvegarder les profils", intro, "Sauvegarder…", items, scale, Font))
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    chosen = dialog.Chosen;
+                }
+                if (chosen.Count == 0)
+                {
+                    SetStatus("Aucun profil coché : rien n'a été sauvegardé.");
+                    return;
+                }
+                using (var file = new SaveFileDialog())
+                {
+                    file.Title = "Sauvegarder les profils";
+                    file.Filter = "Sauvegarde hourVR (*.ini)|*.ini";
+                    file.FileName = "hourVR-profils.ini";
+                    file.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                    if (file.ShowDialog(this) != DialogResult.OK) return;
+                    Backup.Extract(current, chosen).Save(file.FileName);
+                    SetStatus(chosen.Count + (chosen.Count > 1 ? " profils sauvegardés dans " : " profil sauvegardé dans ") + file.FileName);
+                }
+            }
+            catch (Exception e)
+            {
+                SetStatus("Sauvegarde impossible : " + e.Message);
+            }
+        }
+
+        private void RestoreProfiles()
+        {
+            try
+            {
+                IniFile backup;
+                using (var file = new OpenFileDialog())
+                {
+                    file.Title = "Restaurer des profils";
+                    file.Filter = "Sauvegarde hourVR (*.ini)|*.ini|Tous les fichiers (*.*)|*.*";
+                    file.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                    if (file.ShowDialog(this) != DialogResult.OK) return;
+                    backup = IniFile.Load(file.FileName);
+                }
+                List<BackupItem> items = Backup.IsBackup(backup) ? Backup.Items(backup) : new List<BackupItem>();
+                if (items.Count == 0)
+                {
+                    SetStatus("Ce fichier n'est pas une sauvegarde de profils hourVR.");
+                    return;
+                }
+                List<BackupItem> chosen;
+                const string intro = "Coche les profils à reprendre de cette sauvegarde. Chacun remplace le profil du même nom ; "
+                                   + "les autres réglages ne changent pas.";
+                using (var dialog = new BackupDialog("Restaurer des profils", intro, "Restaurer", items, scale, Font))
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    chosen = dialog.Chosen;
+                }
+                if (chosen.Count == 0)
+                {
+                    SetStatus("Aucun profil coché : rien n'a été changé.");
+                    return;
+                }
+                Mutate(delegate (IniFile current) { Backup.Restore(current, backup, chosen); });
+                SetStatus(chosen.Count + (chosen.Count > 1 ? " profils restaurés." : " profil restauré."));
+            }
+            catch (Exception e)
+            {
+                SetStatus("Restauration impossible : " + e.Message);
+            }
         }
 
         private void Uninstall()

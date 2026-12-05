@@ -87,8 +87,21 @@ namespace HourVR
     internal sealed class KeyOrButtonBox : TextBox
     {
         private string hotkey = "", button = "";
+        private bool waiting; // for a key or a button
         private readonly Timer watch = new Timer { Interval = 40 };
         public event EventHandler ValueChanged;
+        /// <summary>A key or a button has just been taken, even the same as before.</summary>
+        public event EventHandler Taken;
+
+        /// <summary>The value as shown in the box.</summary>
+        public string Shown
+        {
+            get
+            {
+                string label = ButtonLabel(button);
+                return label.Length > 0 ? label : hotkey.Length > 0 ? hotkey.Replace("+", " + ") : "";
+            }
+        }
 
         public KeyOrButtonBox()
         {
@@ -110,7 +123,7 @@ namespace HourVR
         {
             hotkey = key ?? "";
             button = padButton ?? "";
-            if (!Focused) ShowValue();
+            if (!waiting) ShowValue();
         }
 
         /// <summary>"Bouton 8 – FANATEC Wheel" for "device|7|FANATEC Wheel"; empty when the text is not a button.</summary>
@@ -127,26 +140,48 @@ namespace HourVR
 
         private void ShowValue()
         {
-            string label = ButtonLabel(button);
-            Text = label.Length > 0 ? label : hotkey.Length > 0 ? hotkey.Replace("+", " + ") : "(aucune) clique, puis appuie";
+            string shown = Shown;
+            Text = shown.Length > 0 ? shown : "(aucune) clique, puis appuie";
+        }
+
+        private void StartWaiting()
+        {
+            if (waiting) return;
+            waiting = true;
+            BackColor = Color.FromArgb(255, 244, 200);
+            Text = "Appuie sur une touche ou un bouton du volant…";
+            Update(); // shown before the controllers are looked for, which can take a moment
+            Pads.Begin(); // without controllers, the keyboard still works
+            watch.Start();
+        }
+
+        private void StopWaiting()
+        {
+            if (!waiting) return;
+            waiting = false;
+            watch.Stop();
+            Pads.Stop();
+            BackColor = SystemColors.Window;
+            ShowValue();
         }
 
         protected override void OnEnter(EventArgs e)
         {
             base.OnEnter(e);
-            BackColor = Color.FromArgb(255, 244, 200);
-            Text = "Appuie sur une touche ou un bouton du volant…";
-            Pads.Begin(); // without controllers, the keyboard still works
-            watch.Start();
+            StartWaiting();
+        }
+
+        // A click in the box always starts again, also when the box was already the selected one.
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            StartWaiting();
         }
 
         protected override void OnLeave(EventArgs e)
         {
             base.OnLeave(e);
-            watch.Stop();
-            Pads.Stop();
-            BackColor = SystemColors.Window;
-            ShowValue();
+            StopWaiting();
         }
 
         protected override void Dispose(bool disposing)
@@ -164,29 +199,29 @@ namespace HourVR
 
         private void Choose(string key, string padButton)
         {
-            watch.Stop();
-            if (key != hotkey || padButton != button)
-            {
-                hotkey = key;
-                button = padButton;
-                EventHandler handler = ValueChanged;
-                if (handler != null) handler(this, EventArgs.Empty);
-            }
+            bool changed = key != hotkey || padButton != button;
+            hotkey = key;
+            button = padButton;
+            StopWaiting();
+            EventHandler handler = changed ? ValueChanged : null;
+            if (handler != null) handler(this, EventArgs.Empty);
+            handler = Taken;
+            if (handler != null) handler(this, EventArgs.Empty);
             if (Parent != null) Parent.SelectNextControl(this, true, true, true, true);
-            if (Focused) ShowValue();
         }
 
         // Every key goes through here first, including Tab, F10 and the Alt combinations.
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (!waiting) return base.ProcessCmdKey(ref msg, keyData);
             int vk = (int)(keyData & Keys.KeyCode);
             if (HotkeyText.IsModifier(vk)) return true; // wait for the real key
             bool ctrl = (keyData & Keys.Control) != 0, alt = (keyData & Keys.Alt) != 0, shift = (keyData & Keys.Shift) != 0;
             bool bare = !ctrl && !alt && !shift;
             if (bare && vk == (int)Keys.Escape) // cancel
             {
+                StopWaiting();
                 if (Parent != null) Parent.SelectNextControl(this, true, true, true, true);
-                if (Focused) ShowValue();
                 return true;
             }
             if (bare && (vk == (int)Keys.Back || vk == (int)Keys.Delete)) Choose("", ""); // nothing
