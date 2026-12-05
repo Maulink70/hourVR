@@ -200,9 +200,10 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
 // Ctrl+Left/Right go from one tab to the other. Ctrl+Down goes down into the options of the
 // tab, Ctrl+Up back up; on an option, Ctrl+Left/Right change its value.
 // ---------------------------------------------------------------------------------------------
-// Options of the tabs "position" and "display", in this order.
+// Options of the tabs "position", "display" and "controls", in this order.
 enum MenuItemId {
-    kItemX = 0,
+    kItemCenter = 0, // an action, not a value: puts the clock straight in front of the player
+    kItemX,
     kItemY,
     kItemDistance,
     kItemYaw,
@@ -210,13 +211,15 @@ enum MenuItemId {
     kItemSize,
     kItemBrightness,
     kItemBackground,
-    kItemMenuClose, // seconds before the menu closes by itself
+    kItemCenterButton, // the controller button that recentres: right = choose it by pressing it, left = none
+    kItemMenuClose,    // seconds before the menu closes by itself
     kMenuItems
 };
-const int kMenuTabs = 2;
+const int kMenuTabs = 3;
 struct MenuState {
     int tab = 0;
     int row = 0; // 0: the row of tabs; 1 and more: an option of the tab
+    bool learning = false; // waiting for the controller button to be pressed
 };
 int menuTabSize(int tab);
 // Ctrl+Down (+) / Ctrl+Up (-): goes round, through the row of tabs.
@@ -272,6 +275,10 @@ void storeAnchor(Ini& ini, const std::string& game, const Pose& anchor);
 // is usable yet.
 bool chooseAnchor(const Pose& head, bool hasSaved, const Pose& saved, Pose& anchor, bool& reused);
 Pose poseFromPosition(const Position& pos);
+// "Centre in front of me": the player's place becomes where the head is and the way it faces
+// now, and the panel goes straight ahead, squarely facing the player (no left/right offset, no
+// rotation); height, distance and tilt stay. False when the head looks almost straight up or down.
+bool centerOnHead(const Pose& head, const Position& current, Pose& anchor, Position& out);
 // Moves the panel to the point the head looks at, on the plane at the panel's current distance:
 // only left/right and height change; distance, rotation and tilt stay as they are.
 // False when the gaze does not reach that plane (looking sideways, or the head is beyond it).

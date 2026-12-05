@@ -90,6 +90,7 @@ class Overlay {
         int sizePercent = 80;
         Hotkey keyToggle, keyPlace, keyMenu, keyCenter;
         bool menuOpen = false;       // the adjustment menu is shown
+        int menuItem = -1;           // ...and the option selected in it (-1: the row of tabs)
         uint32_t recenterSeq = 0;    // goes up each time the controller button asks to centre the clock
         uint32_t menuOpenSerial = 0; // the first drawing made since the menu was opened
     };
@@ -98,6 +99,7 @@ class Overlay {
         bool ack = false;
         bool place = false;
         bool placeIgnored = false;
+        bool centered = false; // the placement is a "centre in front of me" from the menu
         bool recentered = false;       // the player's place was retaken with the controller button
         bool recenterIgnored = false;  // ...asked, but the head could not be located
         Position placePos;
@@ -132,6 +134,7 @@ class Overlay {
     HotkeyTrigger m_trigToggle, m_trigPlace, m_trigMenu, m_trigCenter;
     KeyRepeat m_repLeft, m_repRight;
     bool m_upWasDown = false, m_downWasDown = false, m_leftWasDown = false, m_rightWasDown = false;
+    bool m_centerAsked = false;
     uint32_t m_recenterSeen = 0;
     uint32_t m_menuShown = 0; // serial of the menu drawing now in the swapchain
     // Where the player sits (head position and heading when the session starts). The panel's
@@ -412,13 +415,14 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
             m_requests.menuTaps += taps;
             m_requests.menuMove += move;
         }
+        m_centerAsked = taps != 0 && move == 0 && fs.menuItem == kItemCenter;
     }
     if (fs.placeSeq != m_placeSeq) fs.pos = m_placedPos; // placed a moment ago, not saved yet
     const bool centerKey = m_trigCenter.poll(fs.keyCenter, isKeyDown);
     if (fs.recenterSeq != m_recenterSeen || centerKey) {
-        // The "centre" key or controller button chosen in the settings program (the one that recentres
-        // the view in the game, typically): the place of the player is taken again from the head, as it
-        // is now, so the clock comes back in front of them. Every setting stays as it is.
+        // The "centre" key or controller button (the one that recentres the view in the game, typically),
+        // chosen in the settings program or, for a button, in the menu: the place of the player is taken
+        // again from the head, as it is now, so the clock comes back in front of them. Every setting stays.
         m_recenterSeen = fs.recenterSeq;
         Pose head, anchor;
         const bool ok = m_anchorValid && locateHead(info->displayTime, head) && anchorFromHead(head, anchor);
@@ -431,6 +435,24 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
             m_requests.anchor = anchor;
         } else {
             m_requests.recenterIgnored = true;
+        }
+    }
+    if (m_centerAsked && m_anchorValid) {
+        // "Centre in front of me", chosen in the menu: the clock goes straight ahead of where the player faces now.
+        m_centerAsked = false;
+        Pose head, anchor;
+        Position placed;
+        if (locateHead(info->displayTime, head) && centerOnHead(head, fs.pos, anchor, placed)) {
+            std::lock_guard<std::mutex> shared(m_sharedMutex);
+            m_anchor = anchor;
+            m_requests.anchored = true;
+            m_requests.anchorReused = false;
+            m_requests.anchor = anchor;
+            m_requests.place = true;
+            m_requests.centered = true;
+            m_requests.placePos = placed;
+            m_requests.placeSeq = ++m_placeSeq;
+            m_placedPos = fs.pos = placed;
         }
     }
     if (m_anchorValid && m_trigPlace.poll(fs.keyPlace, isKeyDown)) {
@@ -540,11 +562,12 @@ void Overlay::workerMain() {
     bool menuOpen = false, menuDrawn = false;
     MenuState menu; // the tab and the line selected; kept while the game runs
     Clock::time_point menuTouched{}, lastEdit{};
-    bool unsavedPos = false, unsavedLook = false, menuOpening = false;
+    bool unsavedPos = false, unsavedLook = false, unsavedButton = false, menuOpening = false;
     // The controller button that recentres, and its choice from the menu ("press the button").
     bool padWasDown = true; // a button held when the game starts does not count
-    uint32_t recenterSeq = 0;
     PadButton watchedButton;
+    uint32_t recenterSeq = 0;
+    Clock::time_point learnStart{};
     MenuView lastMenu;
     uint32_t menuSerial = 0, menuOpenSerial = 0;
     uint64_t stamp = ~0ull;
@@ -565,8 +588,13 @@ void Overlay::workerMain() {
             ini.set("general", "luminosite", std::to_string(cfg.brightness));
             ini.set("general", "fond_opacite", std::to_string(cfg.bgOpacity));
             ini.set("general", "menu_fermeture_s", std::to_string(cfg.menuCloseSeconds));
+            // The controller button only when it was chosen here: the settings program can choose it too.
+            if (unsavedButton) {
+                ini.set("general", "bouton_centrer", formatPadButton(cfg.centerButton));
+                ini.set("general", "touche_centrer", formatHotkey(cfg.keyCenter));
+            }
         }
-        unsavedPos = unsavedLook = false;
+        unsavedPos = unsavedLook = unsavedButton = false;
         change(ini);
         if (!writeFileAtomic(path, ini.serialize())) logf("could not save %s", narrow(path).c_str());
         cfg.load(ini);
@@ -653,8 +681,8 @@ void Overlay::workerMain() {
             }
             persist([&](Ini& ini) { storePosition(ini, game, req.placePos); });
             savedPlaceSeq = req.placeSeq;
-            logf("panel placed: x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f", req.placePos.xCm, req.placePos.yCm, req.placePos.distCm,
-                 req.placePos.yawDeg, req.placePos.pitchDeg);
+            logf("panel %s: x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f", req.centered ? "centred in front of the player" : "placed",
+                 req.placePos.xCm, req.placePos.yCm, req.placePos.distCm, req.placePos.yawDeg, req.placePos.pitchDeg);
         }
         if (req.placeIgnored) logf("placement ignored: the gaze does not reach the panel's distance");
         if (req.recenterIgnored) logf("centre key or button: the head could not be located, nothing changed");
@@ -681,21 +709,57 @@ void Overlay::workerMain() {
             }
             if (changed & kMenuLook) unsavedLook = true;
             if (changed != kMenuNothing) lastEdit = tick;
+            if (menuItem(menu) == kItemCenterButton && req.menuMove == 0) {
+                if (req.menuTaps > 0) { // right: the next controller button pressed becomes the one
+                    menu.learning = true;
+                    learnStart = tick;
+                    padsLearnBegin();
+                } else if (req.menuTaps < 0) { // left: none
+                    menu.learning = false;
+                    if (cfg.centerButton.valid() || cfg.keyCenter.vk != 0) {
+                        cfg.centerButton = PadButton();
+                        cfg.keyCenter = Hotkey();
+                        unsavedLook = unsavedButton = true;
+                        lastEdit = tick;
+                        logf("controller button: none");
+                    }
+                }
+            } else if (req.menuMove != 0) {
+                menu.learning = false;
+            }
             menuTouched = tick;
         }
-        // The controller button chosen in the settings program centres the clock at any time.
-        if (cfg.centerButton.valid()) {
-            if (!(cfg.centerButton == watchedButton)) { // just chosen or changed: a press under way does not count
+        if (menu.learning) {
+            PadButton pressed;
+            if (!menuOpen) {
+                menu.learning = false;
+            } else if (padsLearnPoll(pressed)) {
+                cfg.centerButton = pressed;
+                cfg.keyCenter = Hotkey(); // one key or one button, as in the settings program
+                unsavedLook = unsavedButton = true;
+                lastEdit = tick;
+                menu.learning = false;
+                menuTouched = tick;
+                logf("controller button chosen: button %d of %s (%s)", pressed.button + 1, pressed.name.c_str(), pressed.device.c_str());
+            } else if (tick - learnStart > std::chrono::seconds(10)) {
+                menu.learning = false; // nothing pressed
+                menuTouched = tick;
+            } else {
+                menuTouched = tick; // the menu stays open while it waits
+            }
+        }
+        // The controller button centres the clock at any time, menu open or not.
+        if (!cfg.centerButton.valid()) {
+            watchedButton = PadButton();
+            padWasDown = true;
+        } else if (!menu.learning) {
+            if (!(cfg.centerButton == watchedButton)) { // just chosen, here or in the settings program: a press under way does not count
                 watchedButton = cfg.centerButton;
                 padWasDown = true;
-                logf("centre button: button %d of %s (%s)", watchedButton.button + 1, watchedButton.name.c_str(), watchedButton.device.c_str());
             }
             const bool padDown = padButtonDown(cfg.centerButton);
             if (padDown && !padWasDown) recenterSeq++;
             padWasDown = padDown;
-        } else {
-            watchedButton = PadButton();
-            padWasDown = true;
         }
         // The menu closes by itself after the chosen time without a key; every key starts the count again.
         const double menuIdle = std::chrono::duration<double>(tick - menuTouched).count();
@@ -830,6 +894,7 @@ void Overlay::workerMain() {
             m_frame.keyMenu = cfg.keyMenu;
             m_frame.keyCenter = cfg.keyCenter;
             m_frame.menuOpen = menuOpen;
+            m_frame.menuItem = menuOpen ? menuItem(menu) : -1;
             m_frame.recenterSeq = recenterSeq;
             m_frame.menuOpenSerial = menuOpenSerial;
         }

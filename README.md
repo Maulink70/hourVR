@@ -37,10 +37,11 @@ Les touches se changent dans le programme (sauf les flèches).
 
 ### Régler sans enlever le casque
 
-**Ctrl + −** (pavé numérique) affiche un petit menu en haut de la vue. Il s'ouvre sur ses deux onglets :
+**Ctrl + −** (pavé numérique) affiche un petit menu en haut de la vue. Il s'ouvre sur ses trois onglets :
 
-- **Position** : gauche / droite, hauteur, distance, rotation, inclinaison ;
-- **Affichage** : taille, luminosité, fond sombre, délai de fermeture du menu.
+- **Position** : centrer devant moi, gauche / droite, hauteur, distance, rotation, inclinaison ;
+- **Affichage** : taille, luminosité, fond sombre ;
+- **Commandes** : bouton de centrage (volant, manette…), délai de fermeture du menu.
 
 **Ctrl + ← / →** passe d'un onglet à l'autre. **Ctrl + ↓** descend dans les options de
 l'onglet ; sur une option, **Ctrl + ← / →** change sa valeur (garder la touche enfoncée va
@@ -51,20 +52,31 @@ plus vite). **Ctrl + ↑** remonte jusqu'aux onglets.
 restant et repart à chaque touche. Le délai se règle dans le menu lui-même ou dans le
 programme, onglet Position.
 
+**Centrer devant moi** (première ligne de l'onglet Position) : regarde droit devant toi et
+appuie sur **Ctrl + ←** ou **→**. L'heure se place pile en face, bien de face ; la hauteur,
+la distance et l'inclinaison ne changent pas. Tu peux ensuite la décaler à gauche ou à droite.
+
 Le résultat se voit tout de suite. La position est enregistrée pour ce jeu et retrouvée à
 son prochain lancement ; la taille, la luminosité et le fond valent pour tous les jeux.
 
 ### Remettre l'heure devant soi (touche « centrer »)
 
-Dans le programme, onglet **Position**, la ligne **Touche « centrer »** (sous « Gauche /
-droite ») choisit la touche qui recentre l'heure dans le jeu : clique dans la case, puis
-appuie sur une touche du clavier **ou sur un bouton du volant**, d'une manette des gaz ou
-de tout autre contrôleur de jeu (par exemple le même bouton que le recentrage de la vue du
-jeu). Retour arrière ou Suppr dans la case : aucune touche.
+Une touche du clavier **ou un bouton du volant**, d'une manette des gaz ou de tout autre
+contrôleur de jeu (par exemple le même bouton que le recentrage de la vue du jeu) remet
+l'heure devant toi. Elle se choisit à deux endroits, au choix ; le réglage est le même et
+se retrouve de l'un à l'autre :
+
+- **dans le programme**, onglet **Position**, ligne **Touche « centrer »** (sous « Gauche /
+  droite ») : clique dans la case, puis appuie sur la touche ou sur le bouton. Retour
+  arrière ou Suppr dans la case : aucune touche ;
+- **dans le jeu**, menu, onglet **Commandes**, ligne **Bouton de centrage** : **Ctrl + →**,
+  puis appuie sur le bouton voulu (**Ctrl + ←** : aucun). Seul un bouton de contrôleur se
+  choisit ici ; une touche du clavier se choisit dans le programme.
 
 Dans le jeu, installe-toi, regarde droit devant et appuie sur cette touche : l'heure se
 replace par rapport à ta tête, avec tous tes réglages (décalage, hauteur, distance,
-inclinaison) conservés. Avec « Gauche / droite » à 0, elle est pile en face.
+inclinaison) conservés. Le menu n'a pas besoin d'être ouvert. Avec « Gauche / droite » à 0,
+elle est pile en face.
 
 ## Le programme de réglages
 
