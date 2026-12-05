@@ -81,6 +81,7 @@ class Overlay {
         bool ready = false; // the worker has read the settings
         bool hasSavedAnchor = false;
         Pose savedAnchor;
+        uint32_t placeSeq = 0; // the last placement the worker has saved; "pos" includes it
         bool visible = false;
         bool ringing = false;
         Clock::time_point ringStart{};
@@ -94,6 +95,7 @@ class Overlay {
         bool place = false;
         bool placeIgnored = false;
         Position placePos;
+        uint32_t placeSeq = 0;
         bool anchored = false; // the frame thread has just taken (or retaken) the player's place
         bool anchorReused = false; // ...it is the one kept from the last session: nothing to save
         bool anchorFallback = false;
@@ -123,6 +125,10 @@ class Overlay {
     Pose m_anchor;
     bool m_anchorValid = false;
     int m_anchorTries = 0;
+    // A placement moves the player's place and the position together. Until the worker has saved
+    // the new position, the frame thread uses its own copy, so the panel never jumps in between.
+    Position m_placedPos;
+    uint32_t m_placeSeq = 0;
     PixelFormat m_pixelFormat;
 
     std::thread m_worker;
@@ -297,6 +303,7 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
                 m_frame = FrameState();
                 m_requests = Requests();
                 m_panelDirty = m_bannerDirty = false;
+                m_placeSeq = 0;
             }
             m_stop = false;
             m_worker = std::thread([this] { workerMain(); });
@@ -356,6 +363,7 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         else
             m_requests.toggle = true;
     }
+    if (fs.placeSeq != m_placeSeq) fs.pos = m_placedPos; // placed a moment ago, not saved yet
     if (m_anchorValid && m_trigPlace.poll(fs.keyPlace, isKeyDown)) {
         Pose head;
         if (locateHead(info->displayTime, head)) {
@@ -377,6 +385,8 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
                 m_requests.anchor = anchor;
                 m_requests.place = true;
                 m_requests.placePos = placed;
+                m_requests.placeSeq = ++m_placeSeq;
+                m_placedPos = fs.pos = placed;
             } else {
                 m_requests.placeIgnored = true;
             }
@@ -437,6 +447,7 @@ void Overlay::workerMain() {
     bool seenVisible = true, keyUsed = false, keyVisible = true;
     bool hasSavedAnchor = false;
     Pose savedAnchor;
+    uint32_t savedPlaceSeq = 0;
     uint64_t stamp = ~0ull;
     Clock::time_point lastCheck{};
     bool first = true;
@@ -529,6 +540,7 @@ void Overlay::workerMain() {
                 keyVisible = true;
             }
             persist([&](Ini& ini) { storePosition(ini, game, req.placePos); });
+            savedPlaceSeq = req.placeSeq;
             logf("panel placed: x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f", req.placePos.xCm, req.placePos.yCm, req.placePos.distCm,
                  req.placePos.yawDeg, req.placePos.pitchDeg);
         }
@@ -607,6 +619,7 @@ void Overlay::workerMain() {
             m_frame.ringing = ringing;
             m_frame.ringStart = ringStart;
             m_frame.pos = cfg.positionFor(game);
+            m_frame.placeSeq = savedPlaceSeq;
             if (!posLogged || !(m_frame.pos == loggedPos)) {
                 // In the log: which position this game really uses, each time it changes.
                 loggedPos = m_frame.pos;

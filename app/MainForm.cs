@@ -487,7 +487,16 @@ namespace HourVR
         private TabPage BuildProgramTab()
         {
             var page = new TabPage("Programme") { BackColor = SystemColors.Window };
-            int y = 16;
+            int y = 14;
+
+            // The tick follows what Windows really holds, so it only moves once the change is done.
+            chkDisable = new CheckBox
+            {
+                Text = "Désactiver complètement hourVR (les jeux ne le chargent plus)", Location = new Point(16, y), AutoSize = true, AutoCheck = false,
+            };
+            chkDisable.Click += delegate { ToggleDisabled(); };
+            page.Controls.Add(chkDisable);
+            y += 32;
 
             lblVersion = new Label { Location = new Point(16, y), AutoSize = true };
             page.Controls.Add(lblVersion);
@@ -526,16 +535,7 @@ namespace HourVR
             var uninstall = new Button { Text = "Désinstaller hourVR", Location = new Point(214, y), Size = new Size(190, 30) };
             uninstall.Click += delegate { Uninstall(); };
             page.Controls.Add(uninstall);
-            y += 42;
-
-            // The tick follows what Windows really holds, so it only moves once the change is done.
-            chkDisable = new CheckBox
-            {
-                Text = "Désactiver complètement hourVR (les jeux ne le chargent plus)", Location = new Point(16, y), AutoSize = true, AutoCheck = false,
-            };
-            chkDisable.Click += delegate { ToggleDisabled(); };
-            page.Controls.Add(chkDisable);
-            y += 30;
+            y += 40;
 
             var folder = new LinkLabel { Text = "Ouvrir le dossier de hourVR (réglages, journal)", Location = new Point(16, y), AutoSize = true };
             folder.LinkClicked += delegate { Open(Installer.InstallDir); };
