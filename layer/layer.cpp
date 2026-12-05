@@ -78,6 +78,9 @@ class Overlay {
     };
     // What the frame thread needs, refreshed by the worker.
     struct FrameState {
+        bool ready = false; // the worker has read the settings
+        bool hasSavedAnchor = false;
+        Pose savedAnchor;
         bool visible = false;
         bool ringing = false;
         Clock::time_point ringStart{};
@@ -91,6 +94,10 @@ class Overlay {
         bool place = false;
         bool placeIgnored = false;
         Position placePos;
+        bool anchored = false; // the frame thread has just taken (or retaken) the player's place
+        bool anchorReused = false; // ...it is the one kept from the last session: nothing to save
+        bool anchorFallback = false;
+        Pose anchor;
         bool republish = false;
     };
 
@@ -98,6 +105,7 @@ class Overlay {
     bool createChain(Chain& chain, int64_t format, int width, int height);
     void releaseResources();
     bool uploadTo(Chain& chain, const Bitmap& bitmap);
+    bool locateHead(XrTime time, Pose& head);
     void workerMain();
 
     std::mutex m_frameMutex; // session resources, used from the game's frame thread
@@ -110,6 +118,11 @@ class Overlay {
     XrCompositionLayerQuad m_quadPanel{}, m_quadBanner{};
     Bitmap m_stage;
     HotkeyTrigger m_trigToggle, m_trigPlace;
+    // Where the player sits (head position and heading when the session starts). The panel's
+    // position is counted from there, not from the runtime's origin, which can be anywhere.
+    Pose m_anchor;
+    bool m_anchorValid = false;
+    int m_anchorTries = 0;
     PixelFormat m_pixelFormat;
 
     std::thread m_worker;
@@ -238,6 +251,17 @@ void Overlay::releaseResources() {
     if (m_local != XR_NULL_HANDLE) g_next.DestroySpace(m_local);
     if (m_view != XR_NULL_HANDLE) g_next.DestroySpace(m_view);
     m_local = m_view = XR_NULL_HANDLE;
+    m_anchorValid = false;
+    m_anchorTries = 0;
+}
+
+bool Overlay::locateHead(XrTime time, Pose& head) {
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    const XrSpaceLocationFlags needed = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if (XR_FAILED(g_next.LocateSpace(m_view, m_local, time, &loc)) || (loc.locationFlags & needed) != needed) return false;
+    head.q = {loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w};
+    head.p = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
+    return true;
 }
 
 bool Overlay::uploadTo(Chain& chain, const Bitmap& bitmap) {
@@ -267,6 +291,13 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         m_initTried = true;
         m_ok = initResources();
         if (m_ok) {
+            {
+                // Nothing left over from an earlier session of the same game (VR switched off and on).
+                std::lock_guard<std::mutex> shared(m_sharedMutex);
+                m_frame = FrameState();
+                m_requests = Requests();
+                m_panelDirty = m_bannerDirty = false;
+            }
             m_stop = false;
             m_worker = std::thread([this] { workerMain(); });
         } else {
@@ -298,6 +329,25 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         m_requests.republish = true;
     }
 
+    // The player's place: decided once, as soon as the runtime knows where the head is.
+    if (!m_anchorValid && fs.ready) {
+        Pose head;
+        bool reused = false;
+        if (locateHead(info->displayTime, head) && chooseAnchor(head, fs.hasSavedAnchor, fs.savedAnchor, m_anchor, reused)) {
+            m_anchorValid = true;
+            std::lock_guard<std::mutex> shared(m_sharedMutex);
+            m_requests.anchored = true;
+            m_requests.anchorReused = reused;
+            m_requests.anchor = m_anchor;
+        } else if (++m_anchorTries > 900) {
+            // No tracking for a long while: better a panel somewhere than no panel.
+            m_anchor = Pose();
+            m_anchorValid = true;
+            std::lock_guard<std::mutex> shared(m_sharedMutex);
+            m_requests.anchorFallback = true;
+        }
+    }
+
     // Keyboard.
     if (m_trigToggle.poll(fs.keyToggle, isKeyDown)) {
         std::lock_guard<std::mutex> shared(m_sharedMutex);
@@ -306,18 +356,25 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         else
             m_requests.toggle = true;
     }
-    if (m_trigPlace.poll(fs.keyPlace, isKeyDown)) {
-        XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
-        const XrSpaceLocationFlags needed = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-        if (XR_SUCCEEDED(g_next.LocateSpace(m_view, m_local, info->displayTime, &loc)) && (loc.locationFlags & needed) == needed) {
-            Pose head;
-            head.q = {loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w};
-            head.p = {loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
-            // Only left/right and height move; the distance, rotation and tilt stay as set.
+    if (m_anchorValid && m_trigPlace.poll(fs.keyPlace, isKeyDown)) {
+        Pose head;
+        if (locateHead(info->displayTime, head)) {
+            // The panel goes where the player looks; only left/right and height change. The distance
+            // is counted from where the head is now, so the panel can never end up against the face.
+            Pose anchor = m_anchor;
+            anchor.p = head.p;
             Position placed;
-            const bool ok = placeAtGaze(head, fs.pos, placed);
+            bool ok = placeAtGaze(relativeTo(head, anchor), fs.pos, placed);
+            if (!ok && anchorFromHead(head, anchor)) {
+                // The player faces far away from where they faced at the start: start again from here.
+                ok = placeAtGaze(relativeTo(head, anchor), fs.pos, placed);
+            }
             std::lock_guard<std::mutex> shared(m_sharedMutex);
             if (ok) {
+                m_anchor = anchor;
+                m_requests.anchored = true;
+                m_requests.anchorReused = false;
+                m_requests.anchor = anchor;
                 m_requests.place = true;
                 m_requests.placePos = placed;
             } else {
@@ -327,8 +384,8 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
     }
 
     bool added = false;
-    if (fs.visible && m_panel.hasContent) {
-        const Pose pose = poseFromPosition(fs.pos);
+    if (fs.visible && m_panel.hasContent && m_anchorValid) {
+        const Pose pose = compose(m_anchor, poseFromPosition(fs.pos));
         const double mpp = kPanelMetersPerPixel * fs.sizePercent / 100.0;
         XrCompositionLayerQuad& q = m_quadPanel;
         q = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -377,6 +434,9 @@ void Overlay::workerMain() {
     Config cfg;
     Position loggedPos;
     bool posLogged = false;
+    bool seenVisible = true, keyUsed = false, keyVisible = true;
+    bool hasSavedAnchor = false;
+    Pose savedAnchor;
     uint64_t stamp = ~0ull;
     Clock::time_point lastCheck{};
     bool first = true;
@@ -424,6 +484,15 @@ void Overlay::workerMain() {
                 std::string text;
                 if (readFile(path, text)) ini.parse(text);
                 cfg.load(ini);
+                if (first) {
+                    // Read once, at the start: the player's place kept from the last time this game was played.
+                    hasSavedAnchor = loadAnchor(ini, game, savedAnchor);
+                    if (dropOutdatedPosition(ini, game)) {
+                        persist([&](Ini& file) { dropOutdatedPosition(file, game); });
+                        logf("own position of this game saved by an older version (counted from another origin): removed, "
+                             "the setting for all games is used");
+                    }
+                }
                 if (first) logf("hourVR %s, settings loaded (%s)", HOURVR_VERSION, s ? "file" : "defaults");
                 else logf("settings read again after a change");
             }
@@ -436,15 +505,30 @@ void Overlay::workerMain() {
             req = m_requests;
             m_requests = Requests();
         }
-        if (req.toggle) {
-            const bool visible = !cfg.visible;
-            persist([&](Ini& ini) { ini.set("general", "visible", visible ? "1" : "0"); });
+        // The key in the game hides or shows for this session only: the next game starts as the
+        // settings program says. Changing that setting takes over again at once.
+        if (cfg.visible != seenVisible) {
+            seenVisible = cfg.visible;
+            keyUsed = false;
         }
+        const bool shown = keyUsed ? keyVisible : cfg.visible;
+        if (req.toggle) {
+            keyUsed = true;
+            keyVisible = !shown;
+        }
+        if (req.anchored) {
+            logf("player's place %s: x=%.2f y=%.2f z=%.2f m, heading %.0f degrees",
+                 req.anchorReused ? "kept from the last session" : "taken from the head", req.anchor.p.x, req.anchor.p.y, req.anchor.p.z,
+                 2.0 * std::atan2(req.anchor.q.y, req.anchor.q.w) * 180.0 / kPi);
+            if (!req.anchorReused) persist([&](Ini& ini) { storeAnchor(ini, game, req.anchor); });
+        }
+        if (req.anchorFallback) logf("no head position from the runtime: the panel is placed from the runtime's origin");
         if (req.place) {
-            persist([&](Ini& ini) {
-                storePosition(ini, game, req.placePos);
-                ini.set("general", "visible", "1"); // placing the panel also shows it
-            });
+            if (!(keyUsed ? keyVisible : cfg.visible)) { // placing the panel also shows it
+                keyUsed = true;
+                keyVisible = true;
+            }
+            persist([&](Ini& ini) { storePosition(ini, game, req.placePos); });
             logf("panel placed: x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f", req.placePos.xCm, req.placePos.yCm, req.placePos.distCm,
                  req.placePos.yawDeg, req.placePos.pitchDeg);
         }
@@ -500,7 +584,7 @@ void Overlay::workerMain() {
         } else if (alarm.enabled()) {
             content.alarm = widen(alarmLine(lang, alarm.hour(), alarm.minute(), alarm.secondsRemaining(now)));
         }
-        content.textColor = cfg.textColor;
+        content.textColor = dimColor(cfg.textColor, cfg.brightness);
         content.bgOpacity = cfg.bgOpacity;
         content.font = widen(cfg.font);
         if (!panelDrawn || !(content == lastPanel)) {
@@ -516,7 +600,10 @@ void Overlay::workerMain() {
 
         {
             std::lock_guard<std::mutex> shared(m_sharedMutex);
-            m_frame.visible = cfg.visible;
+            m_frame.hasSavedAnchor = hasSavedAnchor;
+            m_frame.savedAnchor = savedAnchor;
+            m_frame.ready = true;
+            m_frame.visible = keyUsed ? keyVisible : cfg.visible;
             m_frame.ringing = ringing;
             m_frame.ringStart = ringStart;
             m_frame.pos = cfg.positionFor(game);

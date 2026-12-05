@@ -82,12 +82,13 @@ struct Position {
 };
 
 struct Config {
-    bool visible = true;
+    bool visible = true;           // shown when a game starts; the key in the game only hides it for that session
     Hotkey keyToggle{true, false, false, 0x22}; // Ctrl+PageDown
     Hotkey keyPlace{true, false, false, 0x7A};  // Ctrl+F11
     bool format24h = true;
     bool showDate = true;
     uint32_t textColor = 0xFFFFFF; // 0xRRGGBB
+    int brightness = 100;          // character brightness, percent (100 = the colour as chosen)
     int sizePercent = 40;          // character size
     int bgOpacity = 60;            // background opacity, percent
     std::string font = "Bahnschrift"; // font family (DIN style, easy to read)
@@ -178,6 +179,26 @@ struct Pose {
     Vec3 p;
 };
 Vec3 rotate(const Quat& q, const Vec3& v);
+// The pose "b", given in the frame "a", expressed in the frame "a" itself is given in.
+Pose compose(const Pose& a, const Pose& b);
+// The pose "p" as seen from the frame "frame" (the inverse of compose).
+Pose relativeTo(const Pose& p, const Pose& frame);
+// Where the player sits and which way they face: the head's position and heading, without its
+// nod or roll. The panel's position is counted from there. False when the head looks almost
+// straight up or down (no usable heading).
+bool anchorFromHead(const Pose& head, Pose& anchor);
+// The player's place is kept in the settings file, one per game ("[ancre:game.exe]"), so that
+// the panel comes back to the same spot of the cockpit the next time this game is played.
+bool loadAnchor(const Ini& ini, const std::string& game, Pose& anchor);
+// A game's own position saved without the player's place dates from a version that counted it
+// from the runtime's origin: it would put the panel somewhere else. Removes it (the game goes
+// back to the setting for all games) and returns true when there was one.
+bool dropOutdatedPosition(Ini& ini, const std::string& game);
+void storeAnchor(Ini& ini, const std::string& game, const Pose& anchor);
+// At the start of a session: the place kept from last time when the head is still near it (the
+// runtime's origin has not moved), otherwise a new place taken from the head. False when neither
+// is usable yet.
+bool chooseAnchor(const Pose& head, bool hasSaved, const Pose& saved, Pose& anchor, bool& reused);
 Pose poseFromPosition(const Position& pos);
 // Moves the panel to the point the head looks at, on the plane at the panel's current distance:
 // only left/right and height change; distance, rotation and tilt stay as they are.
@@ -185,9 +206,11 @@ Pose poseFromPosition(const Position& pos);
 bool placeAtGaze(const Pose& head, const Position& current, Position& out);
 
 // ---------------------------------------------------------------------------------------------
-// sRGB helpers
+// Colour helpers
 // ---------------------------------------------------------------------------------------------
 double srgbToLinear(double c);
 double linearToSrgb(double c);
+// The colour 0xRRGGBB at "percent" of its brightness (100 = unchanged).
+uint32_t dimColor(uint32_t rgb, int percent);
 
 } // namespace hourvr

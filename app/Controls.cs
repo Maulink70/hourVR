@@ -89,6 +89,7 @@ namespace HourVR
         public Color TextColor = Color.White;
         public string FontName = Settings.DefaultFont;
         public int BackgroundOpacity = 60;
+        public int Brightness = 100; // of the characters, in percent
         public bool Hidden;
 
         public PreviewPanel()
@@ -113,7 +114,7 @@ namespace HourVR
             {
                 using (var brush = new SolidBrush(Color.White))
                 using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                    g.DrawString("L'heure est masquée dans le casque", Font, brush, area, format);
+                    g.DrawString("L'heure est masquée au lancement du jeu", Font, brush, area, format);
                 return;
             }
 
@@ -144,7 +145,8 @@ namespace HourVR
                 using (var shade = new SolidBrush(Color.FromArgb(BackgroundOpacity * 255 / 100, 11, 14, 18)))
                     g.FillPath(shade, path);
 
-                using (var brush = new SolidBrush(TextColor))
+                int lit = Math.Max(0, Math.Min(100, Brightness));
+                using (var brush = new SolidBrush(Color.FromArgb(TextColor.R * lit / 100, TextColor.G * lit / 100, TextColor.B * lit / 100)))
                 {
                     float y = box.Top + 2f * unit;
                     g.DrawString(TimeText, timeFont, brush, new RectangleF(box.Left, y - timeSize * 0.12f, box.Width, timeSize * 1.4f), format);

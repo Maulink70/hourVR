@@ -106,13 +106,16 @@ static void testConfig() {
     CHECK_NEAR(def.defaultPos.yCm, -50.0, 1e-9);
     CHECK_NEAR(def.defaultPos.pitchDeg, -24.0, 1e-9);
     Ini ini;
-    ini.parse("[general]\nvisible=0\ntouche_afficher=Ctrl+Alt+H\ncouleur=#FFAA00\ntaille=150\nfond_opacite=250\n"
+    ini.parse("[general]\nvisible=1\nafficher_heure=0\nluminosite=55\ntouche_afficher=Ctrl+Alt+H\ncouleur=#FFAA00\ntaille=150\nfond_opacite=250\n"
               "[alarme]\nactive=1\nheure=06:45\nmessage=Pause\n"
               "[position]\nx_cm=5\ny_cm=-20\ndistance_cm=60\n"
               "[position:AMS2AVX.exe]\nx_cm=-12.5\nrotation_deg=15\n");
     Config c;
     c.load(ini);
-    CHECK(!c.visible);
+    CHECK(!c.visible); // the older key "visible" no longer counts
+    CHECK_EQ(c.brightness, 55);
+    CHECK_EQ(def.brightness, 100);
+    CHECK(def.visible);
     CHECK_EQ(formatHotkey(c.keyToggle), std::string("Ctrl+Alt+H"));
     CHECK_EQ(c.textColor, 0xFFAA00u);
     CHECK_EQ(c.sizePercent, 150);
@@ -316,7 +319,106 @@ static void testPose() {
     CHECK(!placeAtGaze(beyond, current, untouched));
 }
 
+static void testAnchor() {
+    // The player's place: head position and heading, without the nod.
+    Position look;
+    look.yawDeg = 40;
+    look.pitchDeg = 15;
+    Pose head;
+    head.q = poseFromPosition(look).q;
+    head.p = {0.3, 1.2, -0.4};
+    Pose anchor;
+    CHECK(anchorFromHead(head, anchor));
+    CHECK_NEAR(anchor.p.x, 0.3, 1e-12);
+    CHECK_NEAR(anchor.p.y, 1.2, 1e-12);
+    CHECK_NEAR(anchor.p.z, -0.4, 1e-12);
+    const Vec3 forward = rotate(anchor.q, Vec3{0, 0, -1});
+    const double yaw = 40 * 3.14159265358979323846 / 180;
+    CHECK_NEAR(forward.x, -std::sin(yaw), 1e-9);
+    CHECK_NEAR(forward.y, 0.0, 1e-9); // level
+    CHECK_NEAR(forward.z, -std::cos(yaw), 1e-9);
+    // A panel 70 cm ahead and 50 cm below, counted from there.
+    Position pos;
+    pos.xCm = 0;
+    pos.yCm = -50;
+    pos.distCm = 70;
+    const Pose panel = compose(anchor, poseFromPosition(pos));
+    CHECK_NEAR(panel.p.x, 0.3 - std::sin(yaw) * 0.7, 1e-9);
+    CHECK_NEAR(panel.p.y, 1.2 - 0.5, 1e-9);
+    CHECK_NEAR(panel.p.z, -0.4 - std::cos(yaw) * 0.7, 1e-9);
+    // compose and relativeTo undo each other.
+    const Pose back = relativeTo(panel, anchor);
+    CHECK_NEAR(back.p.x, 0.0, 1e-9);
+    CHECK_NEAR(back.p.y, -0.5, 1e-9);
+    CHECK_NEAR(back.p.z, -0.7, 1e-9);
+    const Pose self = relativeTo(head, head);
+    CHECK_NEAR(self.q.w, 1.0, 1e-9);
+    CHECK_NEAR(self.p.x, 0.0, 1e-12);
+    // Looking straight up: no heading to take.
+    Position up;
+    up.pitchDeg = 89;
+    Pose skyward;
+    skyward.q = poseFromPosition(up).q;
+    Pose unused;
+    CHECK(!anchorFromHead(skyward, unused));
+
+    // Kept in the settings file between sessions.
+    Ini ini;
+    Pose none;
+    CHECK(!loadAnchor(ini, "AMS2AVX.exe", none));
+    storeAnchor(ini, "AMS2AVX.exe", anchor);
+    CHECK_EQ(ini.get("ancre:ams2avx.exe", "cap_deg"), std::string("40.0"));
+    CHECK(!loadAnchor(ini, "other.exe", none)); // one place per game
+    Pose kept;
+    CHECK(loadAnchor(ini, "ams2avx.exe", kept));
+    // A game's own position without the player's place comes from an older version: dropped once.
+    {
+        Ini old;
+        old.parse("[position]\nx_cm=1\n[position:AMS2AVX.exe]\nx_cm=40\n[position:other.exe]\nx_cm=7\n");
+        storeAnchor(old, "other.exe", anchor);
+        CHECK(dropOutdatedPosition(old, "AMS2AVX.exe"));
+        CHECK(!old.has("position:ams2avx.exe", "x_cm"));
+        CHECK(!dropOutdatedPosition(old, "AMS2AVX.exe")); // nothing left to drop
+        CHECK(!dropOutdatedPosition(old, "other.exe"));   // has its place: kept
+        CHECK(old.has("position:other.exe", "x_cm"));
+        CHECK(!dropOutdatedPosition(old, "never.exe"));
+        CHECK(old.has("position", "x_cm"));
+    }
+    CHECK_NEAR(kept.p.x, 0.3, 1e-9);
+    CHECK_NEAR(kept.p.y, 1.2, 1e-9);
+    CHECK_NEAR(kept.p.z, -0.4, 1e-9);
+    CHECK_NEAR(rotate(kept.q, Vec3{0, 0, -1}).x, -std::sin(yaw), 1e-9);
+
+    // Next session, the head a little elsewhere and looking away: the kept place is used again,
+    // so the panel is exactly where it was.
+    Pose later;
+    later.p = {0.45, 1.15, -0.30};
+    Position away;
+    away.yawDeg = -70;
+    later.q = poseFromPosition(away).q;
+    Pose chosen;
+    bool reused = false;
+    CHECK(chooseAnchor(later, true, kept, chosen, reused));
+    CHECK(reused);
+    CHECK_NEAR(chosen.p.x, 0.3, 1e-9);
+    CHECK_NEAR(rotate(chosen.q, Vec3{0, 0, -1}).x, -std::sin(yaw), 1e-9);
+    // The runtime's origin has moved (the head is far from the kept place): a new place from the head.
+    later.p = {1.5, 1.2, 0.8};
+    CHECK(chooseAnchor(later, true, kept, chosen, reused));
+    CHECK(!reused);
+    CHECK_NEAR(chosen.p.x, 1.5, 1e-9);
+    CHECK_NEAR(rotate(chosen.q, Vec3{0, 0, -1}).x, std::sin(70 * 3.14159265358979323846 / 180), 1e-9);
+    // Nothing kept yet: from the head.
+    CHECK(chooseAnchor(later, false, kept, chosen, reused));
+    CHECK(!reused);
+}
+
 static void testSrgb() {
+    CHECK_EQ(dimColor(0xFFFFFF, 100), 0xFFFFFFu);
+    CHECK_EQ(dimColor(0xFFB000, 50), 0x7F5800u);
+    CHECK_EQ(dimColor(0x123456, 0), 0x000000u);
+    CHECK_EQ(dimColor(0x80FF40, 250), 0x80FF40u); // clamped
+
     CHECK_NEAR(srgbToLinear(0.0), 0.0, 1e-12);
     CHECK_NEAR(srgbToLinear(1.0), 1.0, 1e-12);
     CHECK_NEAR(linearToSrgb(srgbToLinear(0.5)), 0.5, 1e-9);
@@ -331,6 +433,7 @@ int main() {
     testAlarm();
     testTexts();
     testPose();
+    testAnchor();
     testSrgb();
     if (g_failed) {
         std::printf("%d check(s) failed\n", g_failed);

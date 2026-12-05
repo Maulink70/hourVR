@@ -47,8 +47,8 @@ namespace HourVR
         // Display tab
         private CheckBox chkVisible, chkDate, chk24h;
         private HotkeyBox keyToggle, keyPlace;
-        private TrackBar trkSize, trkBackground;
-        private Label lblSize, lblBackground;
+        private TrackBar trkSize, trkBrightness, trkBackground;
+        private Label lblSize, lblBrightness, lblBackground;
         private Button btnColor;
         private ComboBox cmbFont;
         private PreviewPanel preview;
@@ -238,8 +238,8 @@ namespace HourVR
             var page = new TabPage("Affichage") { BackColor = SystemColors.Window };
             int y = 14;
 
-            chkVisible = new CheckBox { Text = "Afficher l'heure dans le casque", Location = new Point(16, y), AutoSize = true };
-            chkVisible.CheckedChanged += delegate { Change(Settings.General, "visible", chkVisible.Checked ? "1" : "0"); };
+            chkVisible = new CheckBox { Text = "Afficher l'heure dès le lancement du jeu", Location = new Point(16, y), AutoSize = true };
+            chkVisible.CheckedChanged += delegate { Change(Settings.General, "afficher_heure", chkVisible.Checked ? "1" : "0"); };
             page.Controls.Add(chkVisible);
             y += 32;
 
@@ -296,6 +296,22 @@ namespace HourVR
             }
             y += 36;
 
+            Caption(page, "Luminosité des caractères", y);
+            trkBrightness = new TrackBar
+            {
+                AutoSize = false, Location = new Point(178, y - 4), Size = new Size(220, 45),
+                Minimum = 10, Maximum = 100, TickFrequency = 10, SmallChange = 5, LargeChange = 10,
+            };
+            trkBrightness.ValueChanged += delegate
+            {
+                lblBrightness.Text = trkBrightness.Value + " %";
+                Change(Settings.General, "luminosite", trkBrightness.Value.ToString(CultureInfo.InvariantCulture));
+            };
+            page.Controls.Add(trkBrightness);
+            lblBrightness = new Label { Location = new Point(402, y + 4), AutoSize = true };
+            page.Controls.Add(lblBrightness);
+            y += 46;
+
             Caption(page, "Police", y);
             cmbFont = new ComboBox { Location = new Point(184, y), Size = new Size(214, 23), DropDownStyle = ComboBoxStyle.DropDownList };
             var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -334,7 +350,7 @@ namespace HourVR
 
             Hint(page, "Aperçu (la taille réelle se juge dans le casque)", 14, y - 4);
             y += 20;
-            preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 150), BorderStyle = BorderStyle.FixedSingle };
+            preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 104), BorderStyle = BorderStyle.FixedSingle };
             page.Controls.Add(preview);
             return page;
         }
@@ -444,7 +460,7 @@ namespace HourVR
             numYaw = PositionField(page, "Rotation", "°", "+ tourné vers la gauche", y, -180, 180, "rotation_deg");
             y += 32;
             numPitch = PositionField(page, "Inclinaison", "°", "− face tournée vers le haut", y, -90, 90, "inclinaison_deg");
-            y += 40;
+            y += 36;
 
             var reset = new Button { Text = "Remettre la position de départ", Location = new Point(184, y), Size = new Size(210, 27) };
             reset.Click += delegate
@@ -454,16 +470,16 @@ namespace HourVR
                 Mutate(delegate (IniFile file) { Settings.WritePosition(file, profile.Section, new PanelPosition()); });
             };
             page.Controls.Add(reset);
-            y += 46;
+            y += 38;
 
             Caption(page, "Touche « poser ici »", y);
             keyPlace = new HotkeyBox { Location = new Point(184, y), Size = new Size(150, 23) };
             keyPlace.HotkeyChanged += delegate { Change(Settings.General, "touche_placer", keyPlace.Hotkey); };
             page.Controls.Add(keyPlace);
             Hint(page, "clique, puis appuie", 342, y);
-            y += 40;
+            y += 34;
 
-            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 124), ForeColor = SystemColors.GrayText };
+            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 142), ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblPlaceHelp);
             return page;
         }
@@ -647,13 +663,15 @@ namespace HourVR
             loading = true;
             try
             {
-                chkVisible.Checked = ini.GetBool(Settings.General, "visible", true);
+                chkVisible.Checked = ini.GetBool(Settings.General, "afficher_heure", true);
                 keyToggle.Hotkey = ini.Get(Settings.General, "touche_afficher", Settings.DefaultToggleKey);
                 keyPlace.Hotkey = ini.Get(Settings.General, "touche_placer", Settings.DefaultPlaceKey);
                 chkDate.Checked = ini.GetBool(Settings.General, "afficher_date", true);
                 chk24h.Checked = ini.GetBool(Settings.General, "format_24h", true);
                 trkSize.Value = ini.GetInt(Settings.General, "taille", 40, trkSize.Minimum, trkSize.Maximum);
                 lblSize.Text = trkSize.Value + " %";
+                trkBrightness.Value = ini.GetInt(Settings.General, "luminosite", 100, trkBrightness.Minimum, trkBrightness.Maximum);
+                lblBrightness.Text = trkBrightness.Value + " %";
                 trkBackground.Value = ini.GetInt(Settings.General, "fond_opacite", 60, 0, 100);
                 lblBackground.Text = trkBackground.Value + " %";
                 btnColor.BackColor = Settings.ReadColor(ini);
@@ -699,9 +717,10 @@ namespace HourVR
                 lblAlarmHelp.Text = "Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.\r\n\r\n"
                                   + "Quand elle sonne, un message rouge passe devant tes yeux, où que tu regardes. "
                                   + toggle + " l'arrête ; sinon elle s'arrête seule après la durée choisie.";
-                lblPlaceHelp.Text = "Dans le jeu : regarde l'endroit où tu veux l'heure, puis appuie sur " + place + ". "
-                                  + "L'heure s'y déplace (gauche / droite et hauteur seulement, la distance ne change pas) "
-                                  + "et cette position est gardée pour ce jeu.\r\n\r\n"
+                lblPlaceHelp.Text = "L'heure s'affiche dès le lancement du jeu, à la dernière position gardée pour ce jeu "
+                                  + "(sinon celle de « Tous les jeux »). Les distances se comptent depuis ta tête.\r\n"
+                                  + "Pour la déplacer dans le jeu : regarde l'endroit voulu, puis appuie sur " + place + ". "
+                                  + "Seules la gauche / droite et la hauteur changent ; la position est gardée pour ce jeu.\r\n"
                                   + "Les valeurs s'appliquent tout de suite : tu peux les ajuster casque sur la tête.";
             }
             finally
@@ -818,13 +837,14 @@ namespace HourVR
             lblCountdown.Text = alarm ? "Sonnera dans " + countdown : "Alarme inactive";
 
             DateTime now = DateTime.Now;
-            preview.Hidden = !ini.GetBool(Settings.General, "visible", true);
+            preview.Hidden = !ini.GetBool(Settings.General, "afficher_heure", true);
             preview.TimeText = ini.GetBool(Settings.General, "format_24h", true)
                 ? now.ToString("HH:mm", CultureInfo.InvariantCulture)
                 : now.ToString("h:mm tt", CultureInfo.InvariantCulture);
             preview.DateText = ini.GetBool(Settings.General, "afficher_date", true) ? now.ToString("dddd d MMMM", CultureInfo.CurrentCulture) : "";
             preview.AlarmText = alarm ? "Alarme " + alarmTime + "   −" + countdown : "";
             preview.TextColor = Settings.ReadColor(ini);
+            preview.Brightness = ini.GetInt(Settings.General, "luminosite", 100, 10, 100);
             preview.FontName = ini.Get(Settings.General, "police", Settings.DefaultFont);
             preview.BackgroundOpacity = ini.GetInt(Settings.General, "fond_opacite", 60, 0, 100);
             preview.Invalidate();

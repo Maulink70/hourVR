@@ -327,7 +327,9 @@ const Position& Config::positionFor(const std::string& game) const {
 void Config::load(const Ini& ini) {
     const Config def;
     const char* g = "general";
-    visible = getBool(ini, g, "visible", def.visible);
+    // "afficher_heure", not the older "visible": that one also recorded the key pressed in the game,
+    // and a clock hidden once stayed hidden at the next start.
+    visible = getBool(ini, g, "afficher_heure", def.visible);
     if (!parseHotkey(ini.get(g, "touche_afficher", formatHotkey(def.keyToggle)), keyToggle)) keyToggle = def.keyToggle;
     if (!parseHotkey(ini.get(g, "touche_placer", formatHotkey(def.keyPlace)), keyPlace)) keyPlace = def.keyPlace;
     format24h = getBool(ini, g, "format_24h", def.format24h);
@@ -335,6 +337,7 @@ void Config::load(const Ini& ini) {
     if (!parseColor(ini.get(g, "couleur"), textColor)) textColor = def.textColor;
     sizePercent = getInt(ini, g, "taille", def.sizePercent, 20, 400);
     bgOpacity = getInt(ini, g, "fond_opacite", def.bgOpacity, 0, 100);
+    brightness = getInt(ini, g, "luminosite", def.brightness, 10, 100);
     font = trim(ini.get(g, "police", def.font));
     if (font.empty()) font = def.font;
     language = toLower(trim(ini.get(g, "langue")));
@@ -361,7 +364,7 @@ void Config::load(const Ini& ini) {
 
 void Config::store(Ini& ini) const {
     const char* g = "general";
-    ini.set(g, "visible", visible ? "1" : "0");
+    ini.set(g, "afficher_heure", visible ? "1" : "0");
     ini.set(g, "touche_afficher", formatHotkey(keyToggle));
     ini.set(g, "touche_placer", formatHotkey(keyPlace));
     ini.set(g, "format_24h", format24h ? "1" : "0");
@@ -371,6 +374,7 @@ void Config::store(Ini& ini) const {
     ini.set(g, "couleur", color);
     ini.set(g, "taille", std::to_string(sizePercent));
     ini.set(g, "fond_opacite", std::to_string(bgOpacity));
+    ini.set(g, "luminosite", std::to_string(brightness));
     ini.set(g, "police", font);
     ini.set(g, "langue", language);
 
@@ -587,6 +591,81 @@ Vec3 rotate(const Quat& q, const Vec3& v) {
     return {v.x + 2 * (q.w * c1.x + c2.x), v.y + 2 * (q.w * c1.y + c2.y), v.z + 2 * (q.w * c1.z + c2.z)};
 }
 
+Pose compose(const Pose& a, const Pose& b) {
+    const Vec3 r = rotate(a.q, b.p);
+    Pose out;
+    out.q = mul(a.q, b.q);
+    out.p = {a.p.x + r.x, a.p.y + r.y, a.p.z + r.z};
+    return out;
+}
+
+Pose relativeTo(const Pose& p, const Pose& frame) {
+    const Quat inv{-frame.q.x, -frame.q.y, -frame.q.z, frame.q.w};
+    Pose out;
+    out.q = mul(inv, p.q);
+    out.p = rotate(inv, Vec3{p.p.x - frame.p.x, p.p.y - frame.p.y, p.p.z - frame.p.z});
+    return out;
+}
+
+bool anchorFromHead(const Pose& head, Pose& anchor) {
+    const Vec3 f = rotate(head.q, Vec3{0, 0, -1}); // gaze direction
+    if (f.x * f.x + f.z * f.z < 0.04) return false; // looking almost straight up or down
+    const double yaw = std::atan2(-f.x, -f.z);
+    anchor.q = {0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
+    anchor.p = head.p;
+    return true;
+}
+
+static std::string anchorSection(const std::string& game) {
+    return game.empty() ? "ancre" : "ancre:" + toLower(game);
+}
+
+bool loadAnchor(const Ini& ini, const std::string& game, Pose& anchor) {
+    const std::string sec = anchorSection(game);
+    double x, y, z, heading;
+    if (!parseDouble(ini.get(sec, "x_cm"), x) || !parseDouble(ini.get(sec, "y_cm"), y) || !parseDouble(ini.get(sec, "z_cm"), z) ||
+        !parseDouble(ini.get(sec, "cap_deg"), heading))
+        return false;
+    if (std::fabs(x) > 100000 || std::fabs(y) > 100000 || std::fabs(z) > 100000 || std::fabs(heading) > 360) return false;
+    const double yaw = heading * kPi / 180.0;
+    anchor.q = {0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
+    anchor.p = {x / 100.0, y / 100.0, z / 100.0};
+    return true;
+}
+
+bool dropOutdatedPosition(Ini& ini, const std::string& game) {
+    if (game.empty()) return false;
+    const std::string sec = positionSection(game);
+    Pose unused;
+    bool found = false;
+    for (const std::string& name : ini.sections())
+        if (name == sec) found = true;
+    if (!found || loadAnchor(ini, game, unused)) return false;
+    ini.removeSection(sec);
+    return true;
+}
+
+void storeAnchor(Ini& ini, const std::string& game, const Pose& anchor) {
+    const std::string sec = anchorSection(game);
+    ini.set(sec, "x_cm", fmtDouble(anchor.p.x * 100.0));
+    ini.set(sec, "y_cm", fmtDouble(anchor.p.y * 100.0));
+    ini.set(sec, "z_cm", fmtDouble(anchor.p.z * 100.0));
+    ini.set(sec, "cap_deg", fmtDouble(2.0 * std::atan2(anchor.q.y, anchor.q.w) * 180.0 / kPi));
+}
+
+bool chooseAnchor(const Pose& head, bool hasSaved, const Pose& saved, Pose& anchor, bool& reused) {
+    reused = false;
+    if (hasSaved) {
+        const double dx = head.p.x - saved.p.x, dy = head.p.y - saved.p.y, dz = head.p.z - saved.p.z;
+        if (dx * dx + dy * dy + dz * dz < 0.40 * 0.40) {
+            anchor = saved;
+            reused = true;
+            return true;
+        }
+    }
+    return anchorFromHead(head, anchor);
+}
+
 Pose poseFromPosition(const Position& pos) {
     const double yaw = pos.yawDeg * kPi / 180.0, pitch = pos.pitchDeg * kPi / 180.0;
     const Quat qYaw{0, std::sin(yaw / 2), 0, std::cos(yaw / 2)};
@@ -615,6 +694,12 @@ bool placeAtGaze(const Pose& head, const Position& current, Position& out) {
 // ---------------------------------------------------------------------------------------------
 // sRGB
 // ---------------------------------------------------------------------------------------------
+uint32_t dimColor(uint32_t rgb, int percent) {
+    const int p = clampInt(percent, 0, 100);
+    const uint32_t r = ((rgb >> 16) & 0xFF) * p / 100, g = ((rgb >> 8) & 0xFF) * p / 100, b = (rgb & 0xFF) * p / 100;
+    return (r << 16) | (g << 8) | b;
+}
+
 double srgbToLinear(double c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); }
 double linearToSrgb(double c) {
     c = clampD(c, 0.0, 1.0);

@@ -22,13 +22,14 @@ namespace HourVR
         public static void WriteDefaults(string path)
         {
             var ini = new IniFile();
-            ini.Set(General, "visible", "1");
+            ini.Set(General, "afficher_heure", "1");
             ini.Set(General, "touche_afficher", DefaultToggleKey);
             ini.Set(General, "touche_placer", DefaultPlaceKey);
             ini.Set(General, "format_24h", "1");
             ini.Set(General, "afficher_date", "1");
             ini.Set(General, "couleur", "#FFFFFF");
             ini.Set(General, "taille", "40");
+            ini.Set(General, "luminosite", "100");
             ini.Set(General, "fond_opacite", "60");
             ini.Set(General, "police", DefaultFont);
             ini.Set(General, "langue", "");

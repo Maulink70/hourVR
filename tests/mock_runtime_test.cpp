@@ -601,7 +601,52 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         reinterpret_cast<void*>(GetProcAddress(dll, "xrNegotiateLoaderApiLayerInterface")));
     REQUIRE(api.setTime && api.setKeys && negotiate);
 
-    writeIni("[general]\r\nvisible=1\r\nlangue=fr\r\ntaille=80\r\n[alarme]\r\nactive=0\r\nheure=21:50\r\nmessage=Pause\r\nson=0\r\n");
+    // The player: the head somewhere in the runtime's space, looking 40 degrees to the left and a little up.
+    // The runtime's origin is NOT where the player sits; the panel must be counted from the player.
+    const double kDeg = 3.14159265358979323846 / 180.0;
+    hourvr::Position startLook;
+    startLook.yawDeg = 40;
+    startLook.pitchDeg = 15;
+    const hourvr::Quat startQ = hourvr::poseFromPosition(startLook).q;
+    mock.head.orientation = {static_cast<float>(startQ.x), static_cast<float>(startQ.y), static_cast<float>(startQ.z),
+                             static_cast<float>(startQ.w)};
+    mock.head.position = {0.30f, 1.20f, -0.40f};
+    // Direct3D 11 scenario: first session ever, the player's place is taken from the head.
+    // Direct3D 12 scenario: a place kept from an earlier session, close to the head: it is used again.
+    const bool keptPlace = apiKind == Api::D3D12;
+    const double anchorHeading = keptPlace ? 10.0 : 40.0;
+    hourvr::Pose anchor0;
+    anchor0.q = {0, std::sin(anchorHeading * kDeg / 2), 0, std::cos(anchorHeading * kDeg / 2)};
+    anchor0.p = keptPlace ? hourvr::Vec3{0.35, 1.15, -0.30} : hourvr::Vec3{0.30, 1.20, -0.40};
+    // The position in use at the start. Direct3D 11: an own position left by an older version (no kept
+    // place) is dropped and the setting for all games applies. Direct3D 12: the game's own last position.
+    const std::string gameSec = "position:mock_runtime_test.exe";
+    const std::string posSec = keptPlace ? gameSec : "position";
+    const double startX = keptPlace ? 12 : 0, startY = keptPlace ? -30 : -50, startDist = keptPlace ? 80 : 70,
+                 startIncl = keptPlace ? -10 : -24;
+    auto panelPose = [](const hourvr::Pose& anchor, double x, double y, double dist, double rot, double incl) {
+        hourvr::Position p;
+        p.xCm = x;
+        p.yCm = y;
+        p.distCm = dist;
+        p.yawDeg = rot;
+        p.pitchDeg = incl;
+        return hourvr::compose(anchor, hourvr::poseFromPosition(p));
+    };
+    auto near3 = [](const XrVector3f& a, const hourvr::Vec3& b, double tol) {
+        return std::fabs(a.x - b.x) < tol && std::fabs(a.y - b.y) < tol && std::fabs(a.z - b.z) < tol;
+    };
+    auto normalOf = [](const XrQuaternionf& o) { return hourvr::rotate(hourvr::Quat{o.x, o.y, o.z, o.w}, hourvr::Vec3{0, 0, 1}); };
+    auto sameDir = [](const hourvr::Vec3& a, const hourvr::Vec3& b) {
+        return std::fabs(a.x - b.x) < 0.01 && std::fabs(a.y - b.y) < 0.01 && std::fabs(a.z - b.z) < 0.01;
+    };
+
+    // "visible=0" is the older key, which the key in the game used to write: it must no longer hide the clock.
+    writeIni(std::string("[general]\r\nvisible=0\r\nafficher_heure=1\r\nlangue=fr\r\ntaille=80\r\n"
+                         "[alarme]\r\nactive=0\r\nheure=21:50\r\nmessage=Pause\r\nson=0\r\n") +
+             (keptPlace ? "[ancre:mock_runtime_test.exe]\r\nx_cm=35.0\r\ny_cm=115.0\r\nz_cm=-30.0\r\ncap_deg=10.0\r\n"
+                          "[position:mock_runtime_test.exe]\r\nx_cm=12\r\ny_cm=-30\r\ndistance_cm=80\r\nrotation_deg=0\r\ninclinaison_deg=-10\r\n"
+                        : "[position:mock_runtime_test.exe]\r\nx_cm=40\r\ny_cm=120\r\ndistance_cm=30\r\nrotation_deg=0\r\ninclinaison_deg=0\r\n"));
     api.setTime("2026-12-05 21:47:00");
     api.setKeys(nullptr, 0); // no key pressed
 
@@ -682,8 +727,18 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     CHECK(findQuad(mock, mock.spaceView) == nullptr); // no alarm banner
     CHECK(panel1.layerFlags == XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT);
     CHECK(panel1.eyeVisibility == XR_EYE_VISIBILITY_BOTH);
-    CHECK(std::fabs(panel1.pose.position.x - 0.0f) < 1e-4f && std::fabs(panel1.pose.position.y + 0.50f) < 1e-4f &&
-          std::fabs(panel1.pose.position.z + 0.70f) < 1e-4f);
+    {
+        // Starting settings (70 cm ahead, 50 cm below the eyes, tilted 24 degrees), counted from the player's place.
+        const hourvr::Pose want = panelPose(anchor0, startX, startY, startDist, 0, startIncl);
+        CHECK(readIni().has(gameSec, "x_cm") == keptPlace);
+        CHECK(near3(panel1.pose.position, want.p, 1e-4));
+        CHECK(sameDir(normalOf(panel1.pose.orientation), hourvr::rotate(want.q, hourvr::Vec3{0, 0, 1})));
+        // The place is kept for the next session; one that was kept is left as it is.
+        CHECK(pump(api, mock, [&] { return readIni().has("ancre:mock_runtime_test.exe", "cap_deg"); }));
+        CHECK(readIni().get("ancre:mock_runtime_test.exe", "cap_deg") == (keptPlace ? "10.0" : "40.0"));
+        CHECK(readIni().get("ancre:mock_runtime_test.exe", "x_cm") == (keptPlace ? "35.0" : "30.0"));
+        CHECK(readIni().get("ancre:mock_runtime_test.exe", "y_cm") == (keptPlace ? "115.0" : "120.0"));
+    }
     CHECK(panel1.size.width > 0.08f && panel1.size.width < 0.30f);
     CHECK(std::fabs(panel1.size.width / panel1.size.height -
                     static_cast<float>(panel1.subImage.imageRect.extent.width) / panel1.subImage.imageRect.extent.height) < 1e-3f);
@@ -699,22 +754,42 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     CHECK(XR_SUCCEEDED(submitFrame(api, mock, false)));
     CHECK(mock.lastLayerCount == 0);
 
-    // 3. The show/hide key (Ctrl+PageDown unless changed) hides, then shows; the state is saved.
+    // 3. The show/hide key (Ctrl+PageDown unless changed) hides, then shows, for this session only:
+    //    nothing is written, so the next game starts with the clock shown.
     std::printf("- show/hide key\n");
     const int toggleKey[] = {0x11, 0x22};
     api.setKeys(toggleKey, 2);
     CHECK(pump(api, mock, [&] { return mock.lastQuads.empty(); }));
-    CHECK(readIni().get("general", "visible") == "0");
     api.setKeys(nullptr, 0);
     submitFrame(api, mock);
-    Sleep(100);
+    Sleep(600); // longer than a reading of the settings file
     submitFrame(api, mock);
     CHECK(mock.lastQuads.empty()); // stays hidden once the key is released
+    CHECK(readIni().get("general", "afficher_heure") == "1");
     api.setKeys(toggleKey, 2);
     CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
-    CHECK(readIni().get("general", "visible") == "1");
     api.setKeys(nullptr, 0);
     submitFrame(api, mock);
+    // The box in the settings program hides the clock for good; the key still shows it for the session.
+    {
+        hourvr::Ini ini = readIni();
+        ini.set("general", "afficher_heure", "0");
+        writeIni(ini.serialize());
+    }
+    CHECK(pump(api, mock, [&] { return mock.lastQuads.empty(); }));
+    api.setKeys(toggleKey, 2);
+    CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+    api.setKeys(nullptr, 0);
+    submitFrame(api, mock);
+    CHECK(readIni().get("general", "afficher_heure") == "0");
+    {
+        hourvr::Ini ini = readIni();
+        ini.set("general", "afficher_heure", "1");
+        writeIni(ini.serialize());
+    }
+    Sleep(600);
+    submitFrame(api, mock);
+    CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
 
     // 4. An alarm is switched on in the settings program: its time and countdown appear.
     std::printf("- alarm countdown\n");
@@ -763,19 +838,16 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     Sleep(100);
     submitFrame(api, mock);
     CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
-    CHECK(readIni().get("general", "visible") == "1");
+    CHECK(readIni().get("general", "afficher_heure") == "1");
 
     // 6b. Tilt and rotation changed in the settings program reach the runtime; the place does not move.
     std::printf("- tilt and rotation\n");
     {
         hourvr::Ini ini = readIni();
-        ini.set("position", "inclinaison_deg", "-60");
-        ini.set("position", "rotation_deg", "30");
+        ini.set(posSec, "inclinaison_deg", "-60");
+        ini.set(posSec, "rotation_deg", "30");
         writeIni(ini.serialize());
-        hourvr::Position want;
-        want.yawDeg = 30;
-        want.pitchDeg = -60;
-        const hourvr::Vec3 wanted = hourvr::rotate(hourvr::poseFromPosition(want).q, hourvr::Vec3{0, 0, 1});
+        const hourvr::Vec3 wanted = hourvr::rotate(panelPose(anchor0, startX, startY, startDist, 30, -60).q, hourvr::Vec3{0, 0, 1});
         CHECK(wanted.y > 0.85); // -60 degrees: the face looks mostly upwards
         CHECK(pump(api, mock, [&] {
             const auto* q = findQuad(mock, mock.spaceLocal);
@@ -793,8 +865,9 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
 
     // 7. Ctrl+F11 places the panel where the player looks.
     std::printf("- Ctrl+F11 placement\n");
+    // The player has moved and looks 20 degrees to the left of straight ahead, 10 degrees down.
     hourvr::Position look;
-    look.yawDeg = 20;
+    look.yawDeg = anchorHeading + 20;
     look.pitchDeg = -10;
     const hourvr::Pose lookPose = hourvr::poseFromPosition(look);
     mock.head.orientation = {static_cast<float>(lookPose.q.x), static_cast<float>(lookPose.q.y), static_cast<float>(lookPose.q.z),
@@ -808,21 +881,20 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     }));
     api.setKeys(nullptr, 0);
     submitFrame(api, mock);
+    // The distance is counted from where the head is now, the heading stays the one of the start.
+    hourvr::Pose anchor1 = anchor0;
+    anchor1.p = {0.10, 0.05, 0.0};
+    // Where the gaze meets the plane 70 cm ahead: only left/right and height change.
+    const double t = startDist / 100.0 / (std::cos(20 * kDeg) * std::cos(10 * kDeg));
+    const double placedX = std::round(-std::sin(20 * kDeg) * std::cos(10 * kDeg) * t * 1000.0) / 10.0;
+    const double placedY = std::round(-std::sin(10 * kDeg) * t * 1000.0) / 10.0;
     if (const auto* q = findQuad(mock, mock.spaceLocal)) {
-        // Where the gaze meets the plane at the panel's distance: only x and y move.
-        const hourvr::Vec3 gaze = hourvr::rotate(lookPose.q, hourvr::Vec3{0, 0, -1});
-        const double t = (-0.70 - 0.0) / gaze.z;
-        CHECK(std::fabs(q->pose.position.x - (0.10 + gaze.x * t)) < 0.002);
-        CHECK(std::fabs(q->pose.position.y - (0.05 + gaze.y * t)) < 0.002);
-        CHECK(std::fabs(q->pose.position.z + 0.70) < 0.0005); // same distance as before
-        // Rotation and tilt stay as set in step 6b.
-        hourvr::Position kept;
-        kept.yawDeg = 30;
-        kept.pitchDeg = -60;
-        const hourvr::Vec3 wanted = hourvr::rotate(hourvr::poseFromPosition(kept).q, hourvr::Vec3{0, 0, 1});
-        const hourvr::Quat qq{q->pose.orientation.x, q->pose.orientation.y, q->pose.orientation.z, q->pose.orientation.w};
-        const hourvr::Vec3 normal = hourvr::rotate(qq, hourvr::Vec3{0, 0, 1});
-        CHECK(std::fabs(normal.x - wanted.x) < 0.01 && std::fabs(normal.y - wanted.y) < 0.01 && std::fabs(normal.z - wanted.z) < 0.01);
+        const hourvr::Pose want = panelPose(anchor1, placedX, placedY, startDist, 30, -60); // rotation and tilt as set in step 6b
+        CHECK(near3(q->pose.position, want.p, 0.002));
+        CHECK(sameDir(normalOf(q->pose.orientation), hourvr::rotate(want.q, hourvr::Vec3{0, 0, 1})));
+        // Really 70 cm in front of the player, not against the face.
+        const hourvr::Pose seen = hourvr::relativeTo(hourvr::Pose{hourvr::Quat{}, hourvr::Vec3{q->pose.position.x, q->pose.position.y, q->pose.position.z}}, anchor1);
+        CHECK(std::fabs(seen.p.z + startDist / 100.0) < 0.001);
         // Pressing the key again without moving the head leaves the panel where it is.
         const XrCompositionLayerQuad before = *q;
         api.setKeys(ctrlF11, 2);
@@ -835,10 +907,14 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         if (const auto* q2 = findQuad(mock, mock.spaceLocal)) {
             CHECK(std::fabs(q2->pose.position.x - before.pose.position.x) < 0.002);
             CHECK(std::fabs(q2->pose.position.y - before.pose.position.y) < 0.002);
-            CHECK(std::fabs(q2->pose.position.z - before.pose.position.z) < 0.0005);
+            CHECK(std::fabs(q2->pose.position.z - before.pose.position.z) < 0.002);
         }
     }
-    CHECK(readIni().get("position:mock_runtime_test.exe", "distance_cm") == "70.0");
+    // The new place is kept too, with the heading of the start.
+    CHECK(pump(api, mock, [&] { return readIni().get("ancre:mock_runtime_test.exe", "x_cm") == "10.0"; }));
+    CHECK(readIni().get("ancre:mock_runtime_test.exe", "y_cm") == "5.0");
+    CHECK(readIni().get("ancre:mock_runtime_test.exe", "cap_deg") == (keptPlace ? "10.0" : "40.0"));
+    CHECK(readIni().get(gameSec, "distance_cm") == (keptPlace ? "80.0" : "70.0"));
     CHECK(readIni().has("position:mock_runtime_test.exe", "x_cm")); // saved for this game only
     CHECK(!readIni().has("position", "x_cm") || readIni().get("position", "x_cm") == "0.0");
 
