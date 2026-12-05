@@ -66,6 +66,18 @@ class HotkeyTrigger {
     bool m_wasDown = false;
 };
 
+// A key held down in the adjustment menu: one step at once, then a steady repeat, faster after
+// two seconds.
+class KeyRepeat {
+  public:
+    // Number of steps to apply now. "nowMs" is any steady clock in milliseconds.
+    int poll(bool down, int64_t nowMs);
+
+  private:
+    bool m_down = false;
+    int64_t m_since = 0, m_next = 0;
+};
+
 // ---------------------------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------------------------
@@ -85,6 +97,7 @@ struct Config {
     bool visible = true;           // shown when a game starts; the key in the game only hides it for that session
     Hotkey keyToggle{true, false, false, 0x22}; // Ctrl+PageDown
     Hotkey keyPlace{true, false, false, 0x7A};  // Ctrl+F11
+    Hotkey keyMenu{true, false, false, 0x50};   // Ctrl+P: the adjustment menu in the headset
     bool format24h = true;
     bool showDate = true;
     uint32_t textColor = 0xFFFFFF; // 0xRRGGBB
@@ -164,6 +177,18 @@ std::string resolveLanguage(const std::string& configured, const std::string& sy
 std::string alarmLabel(const std::string& lang);     // "Alarme"
 std::string alarmLine(const std::string& lang, int hour, int minute, int64_t secondsRemaining);
 std::string bannerText(const std::string& lang, int hour, int minute, const std::string& message);
+
+// ---------------------------------------------------------------------------------------------
+// Adjustment menu in the headset: the menu key opens it and goes from page to page, Ctrl+arrows
+// change the two values of the page. Pages: 1 position, 2 distance and size, 3 rotation and
+// tilt, 4 brightness and background. Page 0 means closed.
+// ---------------------------------------------------------------------------------------------
+const int kMenuPages = 4;
+enum MenuChange { kMenuNothing = 0, kMenuPosition = 1, kMenuLook = 2 };
+// Applies arrow steps: horiz = right (+) / left (-), vert = up (+) / down (-). Returns what changed.
+int adjustFromMenu(int page, int horiz, int vert, Position& pos, Config& cfg);
+// The four lines shown: title, value changed by left/right, value changed by up/down, help.
+std::vector<std::string> menuLines(const std::string& lang, int page, const Position& pos, const Config& cfg);
 
 // ---------------------------------------------------------------------------------------------
 // Pose math (OpenXR conventions: right-handed, +Y up, -Z forward)

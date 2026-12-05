@@ -253,6 +253,29 @@ std::string formatHotkey(const Hotkey& hk) {
     return s;
 }
 
+int KeyRepeat::poll(bool down, int64_t nowMs) {
+    if (!down) {
+        m_down = false;
+        return 0;
+    }
+    if (!m_down) {
+        m_down = true;
+        m_since = nowMs;
+        m_next = nowMs + 400;
+        return 1;
+    }
+    int steps = 0;
+    while (nowMs >= m_next) {
+        steps += (m_next - m_since >= 2000) ? 4 : 1;
+        m_next += 40;
+        if (steps >= 100) { // the game froze for a while: no burst afterwards
+            m_next = nowMs + 40;
+            break;
+        }
+    }
+    return steps;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------------------------
@@ -332,6 +355,7 @@ void Config::load(const Ini& ini) {
     visible = getBool(ini, g, "afficher_heure", def.visible);
     if (!parseHotkey(ini.get(g, "touche_afficher", formatHotkey(def.keyToggle)), keyToggle)) keyToggle = def.keyToggle;
     if (!parseHotkey(ini.get(g, "touche_placer", formatHotkey(def.keyPlace)), keyPlace)) keyPlace = def.keyPlace;
+    if (!parseHotkey(ini.get(g, "touche_reglage", formatHotkey(def.keyMenu)), keyMenu)) keyMenu = def.keyMenu;
     format24h = getBool(ini, g, "format_24h", def.format24h);
     showDate = getBool(ini, g, "afficher_date", def.showDate);
     if (!parseColor(ini.get(g, "couleur"), textColor)) textColor = def.textColor;
@@ -367,6 +391,7 @@ void Config::store(Ini& ini) const {
     ini.set(g, "afficher_heure", visible ? "1" : "0");
     ini.set(g, "touche_afficher", formatHotkey(keyToggle));
     ini.set(g, "touche_placer", formatHotkey(keyPlace));
+    ini.set(g, "touche_reglage", formatHotkey(keyMenu));
     ini.set(g, "format_24h", format24h ? "1" : "0");
     ini.set(g, "afficher_date", showDate ? "1" : "0");
     char color[16];
@@ -571,6 +596,104 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
     const std::string m = trim(message);
     if (!m.empty()) s += " \xE2\x80\x93 " + m; // en dash
     return s;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Adjustment menu
+// ---------------------------------------------------------------------------------------------
+int adjustFromMenu(int page, int horiz, int vert, Position& pos, Config& cfg) {
+    if (horiz == 0 && vert == 0) return kMenuNothing;
+    const Position before = pos;
+    const int size = cfg.sizePercent, brightness = cfg.brightness, background = cfg.bgOpacity;
+    switch (page) {
+    case 1: // left/right, height
+        pos.xCm = clampD(pos.xCm + 0.5 * horiz, -300, 300);
+        pos.yCm = clampD(pos.yCm + 0.5 * vert, -300, 300);
+        break;
+    case 2: // up = farther; right = bigger
+        pos.distCm = clampD(pos.distCm + 0.5 * vert, 20, 300);
+        cfg.sizePercent = clampInt(cfg.sizePercent + horiz, 20, 400);
+        break;
+    case 3: // left = turned to the left (+); up = face turned upwards (-)
+        pos.yawDeg = clampD(pos.yawDeg - 0.5 * horiz, -180, 180);
+        pos.pitchDeg = clampD(pos.pitchDeg - 0.5 * vert, -90, 90);
+        break;
+    case 4:
+        cfg.brightness = clampInt(cfg.brightness + horiz, 10, 100);
+        cfg.bgOpacity = clampInt(cfg.bgOpacity + vert, 0, 100);
+        break;
+    default:
+        return kMenuNothing;
+    }
+    int changed = kMenuNothing;
+    if (!(pos == before)) changed |= kMenuPosition;
+    if (cfg.sizePercent != size || cfg.brightness != brightness || cfg.bgOpacity != background) changed |= kMenuLook;
+    return changed;
+}
+
+std::vector<std::string> menuLines(const std::string& lang, int page, const Position& pos, const Config& cfg) {
+    struct Texts {
+        const char* menu;
+        const char* titles[kMenuPages];
+        const char* horiz[kMenuPages];
+        const char* vert[kMenuPages];
+        const char* adjust;
+        const char* next;
+        const char* close;
+    };
+    static const Texts fr = {"R\xC3\xA9glage",
+                             {"Position", "Distance et taille", "Rotation et inclinaison", "Luminosit\xC3\xA9 et fond"},
+                             {"Gauche / droite", "Taille", "Rotation", "Luminosit\xC3\xA9"},
+                             {"Hauteur", "Distance", "Inclinaison", "Fond sombre"},
+                             "Ctrl + fl\xC3\xA8""ches : r\xC3\xA9gler",
+                             "page suivante",
+                             "fermer"};
+    static const Texts it = {"Regolazione",
+                             {"Posizione", "Distanza e dimensione", "Rotazione e inclinazione", "Luminosit\xC3\xA0 e sfondo"},
+                             {"Sinistra / destra", "Dimensione", "Rotazione", "Luminosit\xC3\xA0"},
+                             {"Altezza", "Distanza", "Inclinazione", "Sfondo scuro"},
+                             "Ctrl + frecce: regolare",
+                             "pagina successiva",
+                             "chiudere"};
+    static const Texts en = {"Adjust",
+                             {"Position", "Distance and size", "Rotation and tilt", "Brightness and background"},
+                             {"Left / right", "Size", "Rotation", "Brightness"},
+                             {"Height", "Distance", "Tilt", "Dark background"},
+                             "Ctrl + arrows: adjust",
+                             "next page",
+                             "close"};
+    std::vector<std::string> lines;
+    if (page < 1 || page > kMenuPages) return lines;
+    const Texts& t = lang == "fr" ? fr : lang == "it" ? it : en;
+    const int i = page - 1;
+    const std::string cm = " cm", deg = "\xC2\xB0", pct = " %";
+    std::string h, v;
+    switch (page) {
+    case 1:
+        h = fmtDouble(pos.xCm) + cm;
+        v = fmtDouble(pos.yCm) + cm;
+        break;
+    case 2:
+        h = std::to_string(cfg.sizePercent) + pct;
+        v = fmtDouble(pos.distCm) + cm;
+        break;
+    case 3:
+        h = fmtDouble(pos.yawDeg) + deg;
+        v = fmtDouble(pos.pitchDeg) + deg;
+        break;
+    default:
+        h = std::to_string(cfg.brightness) + pct;
+        v = std::to_string(cfg.bgOpacity) + pct;
+        break;
+    }
+    // U+2013 en dash, U+2190..2193 arrows, U+00B7 middle dot
+    lines.push_back(std::string(t.menu) + " " + std::to_string(page) + "/" + std::to_string(kMenuPages) + " \xE2\x80\x93 " + t.titles[i]);
+    lines.push_back(std::string("\xE2\x86\x90 \xE2\x86\x92   ") + t.horiz[i] + " : " + h);
+    lines.push_back(std::string("\xE2\x86\x91 \xE2\x86\x93   ") + t.vert[i] + " : " + v);
+    std::string key = formatHotkey(cfg.keyMenu);
+    for (size_t at = 0; (at = key.find('+', at)) != std::string::npos; at += 3) key.replace(at, 1, " + ");
+    lines.push_back(std::string(t.adjust) + "  \xC2\xB7  " + key + " : " + (page == kMenuPages ? t.close : t.next));
+    return lines;
 }
 
 // ---------------------------------------------------------------------------------------------

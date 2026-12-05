@@ -29,7 +29,26 @@ Le fichier téléchargé peut ensuite être supprimé : le programme est install
 | **Ctrl + Page suivante** (PageDown) | Masque ou réaffiche l'heure, jusqu'à la fin de la partie. Pendant une alarme : arrête l'alarme. |
 | **Ctrl + F11** | Déplace l'heure à l'endroit que tu regardes, pour ce jeu (gauche / droite et hauteur ; la distance ne change pas). |
 
-Les deux touches se changent dans le programme.
+| **Ctrl + P** | Ouvre le menu de réglage dans le casque, passe à la page suivante, puis le ferme. |
+| **Ctrl + flèches** | Menu ouvert : change les deux valeurs de la page affichée. |
+
+Les touches se changent dans le programme (sauf les flèches).
+
+### Régler sans enlever le casque
+
+**Ctrl + P** affiche un petit menu en haut de la vue. Chaque page règle deux valeurs avec
+**Ctrl + flèches** (garder la touche enfoncée va plus vite) :
+
+| Page | ← → | ↑ ↓ |
+| --- | --- | --- |
+| 1 Position | gauche / droite | hauteur |
+| 2 Distance et taille | taille des caractères | distance |
+| 3 Rotation et inclinaison | rotation | inclinaison |
+| 4 Luminosité et fond | luminosité | fond sombre |
+
+**Ctrl + P** passe à la page suivante ; après la page 4 le menu se ferme. Il se ferme aussi
+tout seul après 15 secondes sans touche. Le résultat se voit tout de suite, et la position
+est enregistrée pour ce jeu : elle est retrouvée au prochain lancement.
 
 L'heure s'affiche dès le lancement du jeu, sans appuyer sur rien, et elle est fixe dans
 le cockpit, comme une montre posée sur le tableau de bord. Sa position se compte depuis
@@ -48,7 +67,8 @@ Un jeu jamais réglé reprend la position de « Tous les jeux ».
 - **Alarme** : heure de l'alarme (ou « sonner dans 30 min »), message, son, répétition.
   Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.
   Quand elle sonne, un message rouge passe devant tes yeux.
-- **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu.
+- **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu ; touches du
+  menu en jeu et de « poser ici ».
 - **Programme** : mises à jour, réparation, désactivation complète, désinstallation.
 
 Les réglages s'appliquent tout de suite, même pendant que le jeu tourne.

@@ -721,7 +721,7 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     std::printf("- clock panel\n");
     REQUIRE(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
     CHECK(mock.lastLayerCount == 2);
-    CHECK(mock.swapchains.size() == 2);
+    CHECK(mock.swapchains.size() == 3);
     CHECK(mock.spacesAlive == 2);
     const XrCompositionLayerQuad panel1 = *findQuad(mock, mock.spaceLocal);
     CHECK(findQuad(mock, mock.spaceView) == nullptr); // no alarm banner
@@ -917,6 +917,85 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     CHECK(readIni().get(gameSec, "distance_cm") == (keptPlace ? "80.0" : "70.0"));
     CHECK(readIni().has("position:mock_runtime_test.exe", "x_cm")); // saved for this game only
     CHECK(!readIni().has("position", "x_cm") || readIni().get("position", "x_cm") == "0.0");
+
+    // 7b. The adjustment menu in the headset: Ctrl+P opens it and turns its pages, Ctrl+arrows change the values.
+    std::printf("- adjustment menu\n");
+    {
+        const int ctrlP[] = {0x11, 0x50}, ctrlRight[] = {0x11, 0x27}, ctrlUp[] = {0x11, 0x26};
+        auto tap = [&](const int* keys) {
+            api.setKeys(keys, 2);
+            submitFrame(api, mock);
+            api.setKeys(nullptr, 0);
+            submitFrame(api, mock);
+            Sleep(150); // the worker takes the key into account
+            submitFrame(api, mock);
+        };
+        auto text = [](double v) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.1f", v);
+            return std::string(buf);
+        };
+        auto panelAt = [&](const hourvr::Pose& want) {
+            const auto* q = findQuad(mock, mock.spaceLocal);
+            return q && near3(q->pose.position, want.p, 0.0005);
+        };
+        CHECK(findQuad(mock, mock.spaceView) == nullptr);
+        tap(ctrlRight); // the arrows do nothing while the menu is closed
+        tap(ctrlP);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
+        if (const auto* m = findQuad(mock, mock.spaceView)) {
+            // Follows the head, above the centre of the view: it does not hide the clock being moved.
+            CHECK(m->pose.position.y > 0.1f && std::fabs(m->pose.position.z + 1.0f) < 1e-4f);
+            REQUIRE(capture(mock, *m, prefix + L"6_menu.png", shot));
+            int lit = 0;
+            for (size_t i = 0; i < shot.rgba.size(); i += 4)
+                if (shot.rgba[i + 3] >= 250 && shot.rgba[i] > 200 && shot.rgba[i + 1] > 200 && shot.rgba[i + 2] > 200) lit++;
+            std::printf("  menu: white pixels %d\n", lit);
+            CHECK(lit > 2000); // the two value lines
+        }
+        // Page 1: one press to the right moves the clock half a centimetre, and it is seen at once.
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, placedY, startDist, 30, -60)); }));
+        // A key held down repeats. The position is saved for this game shortly after the last change.
+        api.setKeys(ctrlUp, 2);
+        for (int i = 0; i < 18; i++) {
+            submitFrame(api, mock);
+            Sleep(50);
+        }
+        api.setKeys(nullptr, 0);
+        submitFrame(api, mock);
+        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "x_cm") == text(placedX + 0.5) && readIni().get(gameSec, "y_cm") != text(placedY); }));
+        const double raised = std::atof(readIni().get(gameSec, "y_cm").c_str());
+        std::printf("  held up: %.1f cm\n", raised - placedY);
+        CHECK(raised > placedY + 2.0 && raised < placedY + 15.0);
+        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, raised, startDist, 30, -60)); }));
+        // Page 2: up = farther, right = bigger characters.
+        tap(ctrlP);
+        tap(ctrlUp);
+        CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, raised, startDist + 0.5, 30, -60)); }));
+        const float widthSmall = findQuad(mock, mock.spaceLocal) ? findQuad(mock, mock.spaceLocal)->size.width : 0.0f;
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] {
+            const auto* q = findQuad(mock, mock.spaceLocal);
+            return q && q->size.width > widthSmall * 1.01f;
+        }));
+        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "distance_cm") == text(startDist + 0.5) && readIni().get("general", "taille") == "81"; }));
+        // Page 3: left turns it to the left, up turns its face upwards.
+        tap(ctrlP);
+        tap(ctrlUp);
+        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "inclinaison_deg") == "-60.5"; }));
+        // Page 4, then the key closes the menu.
+        tap(ctrlP);
+        CHECK(findQuad(mock, mock.spaceView) != nullptr);
+        tap(ctrlP);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
+        tap(ctrlRight); // closed again: the arrows do nothing
+        Sleep(900);
+        submitFrame(api, mock);
+        CHECK(readIni().get(gameSec, "x_cm") == text(placedX + 0.5));
+        CHECK(readIni().get("general", "luminosite", "100") == "100");
+        CHECK(readIni().get("position", "x_cm", "0.0") == "0.0"); // the setting for all games is not touched
+    }
 
     // 8. Size, colour and font changed in the settings program while the game runs.
     std::printf("- live settings\n");

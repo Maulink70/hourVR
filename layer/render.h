@@ -1,4 +1,4 @@
-// hourVR - draws the clock panel and the alarm banner into CPU bitmaps (GDI text).
+// hourVR - draws the clock panel, the alarm banner and the adjustment menu into CPU bitmaps (GDI text).
 #pragma once
 
 #include <cstdint>
@@ -36,8 +36,11 @@ struct PanelContent {
 
 const int kPanelWidth = 1024, kPanelHeight = 512;
 const int kBannerWidth = 1024, kBannerHeight = 256;
+const int kMenuWidth = 1024, kMenuHeight = 384;
 
 bool renderPanel(const PanelContent& content, const PixelFormat& fmt, Bitmap& out);
 bool renderBanner(const std::wstring& text, const std::wstring& font, const PixelFormat& fmt, Bitmap& out);
+// The adjustment menu: a title, the two values of the page, a help line (see menuLines).
+bool renderMenu(const std::vector<std::wstring>& lines, const PixelFormat& fmt, Bitmap& out);
 
 } // namespace hourvr

@@ -413,6 +413,89 @@ static void testAnchor() {
     CHECK(!reused);
 }
 
+static void testMenu() {
+    // A key held down: one step at once, a pause, then a steady repeat that speeds up.
+    KeyRepeat key;
+    CHECK_EQ(key.poll(false, 0), 0);
+    CHECK_EQ(key.poll(true, 1000), 1);
+    CHECK_EQ(key.poll(true, 1200), 0);
+    CHECK_EQ(key.poll(true, 1399), 0);
+    CHECK_EQ(key.poll(true, 1400), 1);
+    CHECK_EQ(key.poll(true, 1410), 0);
+    CHECK_EQ(key.poll(true, 1480), 2);
+    CHECK_EQ(key.poll(true, 2990), 37); // one by one during the first two seconds
+    CHECK_EQ(key.poll(true, 3000), 4);  // then four at a time
+    CHECK_EQ(key.poll(true, 3040), 4);
+    CHECK_EQ(key.poll(false, 3050), 0);
+    CHECK_EQ(key.poll(true, 3060), 1);  // a new press starts again
+    CHECK(key.poll(true, 60000) <= 103); // a long freeze does not make the value run away
+    CHECK_EQ(key.poll(true, 60010), 0);
+
+    Config cfg;
+    Position pos;
+    // Page 1: left/right and height, half a centimetre per step.
+    CHECK_EQ(adjustFromMenu(1, 3, -2, pos, cfg), static_cast<int>(kMenuPosition));
+    CHECK_NEAR(pos.xCm, 1.5, 1e-9);
+    CHECK_NEAR(pos.yCm, -51.0, 1e-9);
+    CHECK_NEAR(pos.distCm, 70.0, 1e-9);
+    CHECK_EQ(adjustFromMenu(1, 0, 0, pos, cfg), static_cast<int>(kMenuNothing));
+    // Page 2: up = farther, right = bigger characters.
+    CHECK_EQ(adjustFromMenu(2, 5, 4, pos, cfg), static_cast<int>(kMenuPosition | kMenuLook));
+    CHECK_NEAR(pos.distCm, 72.0, 1e-9);
+    CHECK_EQ(cfg.sizePercent, 45);
+    CHECK_EQ(adjustFromMenu(2, 0, -1000, pos, cfg), static_cast<int>(kMenuPosition));
+    CHECK_NEAR(pos.distCm, 20.0, 1e-9); // never against the face
+    CHECK_EQ(adjustFromMenu(2, 0, -1, pos, cfg), static_cast<int>(kMenuNothing)); // already at the limit
+    // Page 3: left turns it to the left (+), up turns its face upwards (-).
+    CHECK_EQ(adjustFromMenu(3, -4, 2, pos, cfg), static_cast<int>(kMenuPosition));
+    CHECK_NEAR(pos.yawDeg, 2.0, 1e-9);
+    CHECK_NEAR(pos.pitchDeg, -25.0, 1e-9);
+    adjustFromMenu(3, 0, 1000, pos, cfg);
+    CHECK_NEAR(pos.pitchDeg, -90.0, 1e-9);
+    // Page 4: brightness and background.
+    CHECK_EQ(adjustFromMenu(4, -30, 10, pos, cfg), static_cast<int>(kMenuLook));
+    CHECK_EQ(cfg.brightness, 70);
+    CHECK_EQ(cfg.bgOpacity, 70);
+    adjustFromMenu(4, -1000, 1000, pos, cfg);
+    CHECK_EQ(cfg.brightness, 10);
+    CHECK_EQ(cfg.bgOpacity, 100);
+    CHECK_EQ(adjustFromMenu(0, 5, 5, pos, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustFromMenu(5, 5, 5, pos, cfg), static_cast<int>(kMenuNothing));
+
+    // What the menu shows.
+    Config shown;
+    Position at;
+    at.xCm = -12.5;
+    CHECK(menuLines("fr", 0, at, shown).empty());
+    CHECK(menuLines("fr", kMenuPages + 1, at, shown).empty());
+    std::vector<std::string> lines = menuLines("fr", 1, at, shown);
+    CHECK_EQ(lines.size(), static_cast<size_t>(4));
+    CHECK_EQ(lines[0], std::string("R\xC3\xA9glage 1/4 \xE2\x80\x93 Position"));
+    CHECK(lines[1].find("Gauche / droite : -12.5 cm") != std::string::npos);
+    CHECK(lines[2].find("Hauteur : -50.0 cm") != std::string::npos);
+    CHECK(lines[3].find("Ctrl + P : page suivante") != std::string::npos);
+    lines = menuLines("fr", 4, at, shown);
+    CHECK(lines[1].find("Luminosit\xC3\xA9 : 100 %") != std::string::npos);
+    CHECK(lines[2].find("Fond sombre : 60 %") != std::string::npos);
+    CHECK(lines[3].find("Ctrl + P : fermer") != std::string::npos);
+    lines = menuLines("en", 2, at, shown);
+    CHECK(lines[1].find("Size : 40 %") != std::string::npos);
+    CHECK(lines[2].find("Distance : 70.0 cm") != std::string::npos);
+    lines = menuLines("it", 3, at, shown);
+    CHECK(lines[2].find("Inclinazione : -24.0\xC2\xB0") != std::string::npos);
+    // The key shown is the one chosen in the settings program.
+    Ini ini;
+    ini.parse("[general]\ntouche_reglage=Ctrl+Alt+M\n");
+    Config other;
+    other.load(ini);
+    CHECK(other.keyMenu == (Hotkey{true, true, false, 'M'}));
+    CHECK(menuLines("fr", 1, at, other)[3].find("Ctrl + Alt + M : page suivante") != std::string::npos);
+    CHECK(Config().keyMenu == (Hotkey{true, false, false, 'P'}));
+    Ini saved;
+    Config().store(saved);
+    CHECK_EQ(saved.get("general", "touche_reglage"), std::string("Ctrl+P"));
+}
+
 static void testSrgb() {
     CHECK_EQ(dimColor(0xFFFFFF, 100), 0xFFFFFFu);
     CHECK_EQ(dimColor(0xFFB000, 50), 0x7F5800u);
@@ -434,6 +517,7 @@ int main() {
     testTexts();
     testPose();
     testAnchor();
+    testMenu();
     testSrgb();
     if (g_failed) {
         std::printf("%d check(s) failed\n", g_failed);

@@ -198,4 +198,15 @@ bool renderBanner(const std::wstring& text, const std::wstring& font, const Pixe
     return renderLines(lines, font, kBannerWidth, kBannerHeight, 48, 20, 20, 85, fmt, out);
 }
 
+bool renderMenu(const std::vector<std::wstring>& text, const PixelFormat& fmt, Bitmap& out) {
+    if (text.size() != 4) return false;
+    std::vector<Line> lines;
+    lines.push_back({text[0], 54, 76, 0xFFB000, FW_BOLD});
+    lines.push_back({text[1], 62, 84, 0xFFFFFF, FW_SEMIBOLD});
+    lines.push_back({text[2], 62, 84, 0xFFFFFF, FW_SEMIBOLD});
+    lines.push_back({text[3], 38, 60, 0xB4BCC6, FW_NORMAL});
+    // Always the same font: it has the arrows, whatever font was chosen for the clock.
+    return renderLines(lines, L"Segoe UI", kMenuWidth, kMenuHeight, 40, 14, 16, 88, fmt, out);
+}
+
 } // namespace hourvr
