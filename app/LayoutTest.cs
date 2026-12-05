@@ -38,11 +38,12 @@ namespace HourVR
                         Application.DoEvents();
 
                         var found = new List<string>();
-                        CheckChildren(form, new Rectangle(Point.Empty, form.WantedClientSize), "fenêtre", found);
                         for (int i = 0; i < form.Tabs.TabCount; i++)
                         {
                             form.Tabs.SelectedIndex = i;
                             Application.DoEvents();
+                            // On a small screen the window scrolls: its content then starts at a negative position.
+                            if (i == 0) CheckChildren(form, new Rectangle(form.AutoScrollPosition, form.WantedClientSize), "fenêtre", found);
                             TabPage page = form.Tabs.TabPages[i];
                             CheckChildren(page, page.ClientRectangle, page.Text, found);
                             if (Array.IndexOf(PictureScales, percent) < 0) continue;
@@ -156,8 +157,14 @@ namespace HourVR
                 {
                     // Part by part: this also works when the window is larger than the screen.
                     using (Graphics g = Graphics.FromImage(picture)) g.Clear(form.BackColor);
+                    Point scrolled = form.AutoScrollPosition;
                     foreach (Control c in form.Controls)
-                        if (c.Visible) c.DrawToBitmap(picture, c.Bounds);
+                    {
+                        if (!c.Visible) continue;
+                        Rectangle place = c.Bounds;
+                        place.Offset(-scrolled.X, -scrolled.Y);
+                        c.DrawToBitmap(picture, place);
+                    }
                 }
                 picture.Save(path, ImageFormat.Png);
             }

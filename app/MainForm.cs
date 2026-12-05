@@ -161,15 +161,22 @@ namespace HourVR
             };
         }
 
-        /// <summary>On a screen too small for the whole window, the window gets a scroll bar instead of being cut.</summary>
+        /// <summary>On a screen too small for the whole window, the window gets scroll bars instead of being cut.</summary>
         private void FitToScreen()
         {
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
-            int frame = Height - ClientSize.Height;
-            if (Height <= work.Height) return;
+            Size wanted = WantedClientSize;
+            Size frame = Size - ClientSize;
+            bool tall = wanted.Height + frame.Height > work.Height;
+            bool wide = wanted.Width + frame.Width > work.Width;
+            if (!tall && !wide) return;
             AutoScroll = true;
-            AutoScrollMinSize = WantedClientSize;
-            ClientSize = new Size(WantedClientSize.Width + SystemInformation.VerticalScrollBarWidth, Math.Max(200, work.Height - frame));
+            AutoScrollMinSize = wanted;
+            int width = wanted.Width + (tall ? SystemInformation.VerticalScrollBarWidth : 0);
+            int height = wanted.Height + (wide ? SystemInformation.HorizontalScrollBarHeight : 0);
+            ClientSize = new Size(
+                Math.Max(200, Math.Min(width, work.Width - frame.Width)),
+                Math.Max(200, Math.Min(height, work.Height - frame.Height)));
         }
 
         /// <summary>For the layout test: shows the parts that are normally hidden or empty.</summary>
