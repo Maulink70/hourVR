@@ -12,13 +12,16 @@ namespace HourVR
         private static int Main(string[] args)
         {
             // Started with administrator rights by Installer, only to write one registry value.
-            if (args.Contains("--register")) return Installer.RegisterLayerElevated(true);
-            if (args.Contains("--unregister")) return Installer.RegisterLayerElevated(false);
+            if (args.Contains("--register")) return Installer.SetLayerElevated(Installer.LayerState.Enabled);
+            if (args.Contains("--disable")) return Installer.SetLayerElevated(Installer.LayerState.Disabled);
+            if (args.Contains("--unregister")) return Installer.SetLayerElevated(Installer.LayerState.Absent);
             // Used by the automated build: is the overlay really packed inside this exe?
             if (args.Contains("--selftest")) return Installer.SelfTest();
             if (args.Contains("--install-silent")) return Report(Installer.Install());
             if (args.Contains("--uninstall-silent")) return Report(Installer.Uninstall(false));
             if (args.Contains("--update-silent")) return UpdateSilent();
+            if (args.Contains("--disable-silent")) return Report(Installer.SetLayerEnabled(false));
+            if (args.Contains("--enable-silent")) return Report(Installer.SetLayerEnabled(true));
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -101,7 +104,7 @@ namespace HourVR
         private static void FirstRun()
         {
             int installed = Installer.InstalledBuild();
-            bool complete = installed >= 0 && Installer.IsLayerRegistered();
+            bool complete = installed >= 0 && Installer.GetLayerState() != Installer.LayerState.Absent;
             if (complete && installed >= BuildInfo.Build)
             {
                 // Same or newer version already installed: just open it.

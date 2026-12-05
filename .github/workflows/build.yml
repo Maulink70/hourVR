@@ -113,6 +113,18 @@ jobs:
           # Installing again (repair) must work too.
           $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--install-silent' -Wait -PassThru
           if ($p.ExitCode -ne 0) { Write-Error "repair failed"; exit 1 }
+          # Switching the overlay off without uninstalling: the loader skips a value that is not 0.
+          $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--disable-silent' -Wait -PassThru
+          $value = (Get-Item 'HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit').GetValue($json, -1)
+          if ($p.ExitCode -ne 0 -or $value -ne 1) { Write-Error "disable failed (exit $($p.ExitCode), value $value)"; exit 1 }
+          # Installing a version over it must leave it off.
+          $p = Start-Process -FilePath out/hourVR.exe -ArgumentList '--install-silent' -Wait -PassThru
+          $value = (Get-Item 'HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit').GetValue($json, -1)
+          if ($p.ExitCode -ne 0 -or $value -ne 1) { Write-Error "installing over a disabled overlay changed it (exit $($p.ExitCode), value $value)"; exit 1 }
+          $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--enable-silent' -Wait -PassThru
+          $value = (Get-Item 'HKLM:\SOFTWARE\Khronos\OpenXR\1\ApiLayers\Implicit').GetValue($json, -1)
+          if ($p.ExitCode -ne 0 -or $value -ne 0) { Write-Error "enable failed (exit $($p.ExitCode), value $value)"; exit 1 }
+          Write-Host "disable / enable: ok"
 
       - name: Test the settings window
         shell: pwsh

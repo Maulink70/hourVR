@@ -65,7 +65,7 @@ namespace HourVR
         private Label lblPlaceHelp;
         // Program tab
         private Label lblVersion, lblLayer, lblUpdate;
-        private CheckBox chkAutoUpdate, chkTestBuilds;
+        private CheckBox chkAutoUpdate, chkTestBuilds, chkDisable;
         private Button btnCheck;
         // Footer
         private Label lblStatus;
@@ -491,12 +491,14 @@ namespace HourVR
             chkTestBuilds = new CheckBox { Text = "Recevoir aussi les versions de test", Location = new Point(16, y), AutoSize = true };
             chkTestBuilds.CheckedChanged += delegate { Change(Settings.Program, "versions_test", chkTestBuilds.Checked ? "1" : "0"); };
             page.Controls.Add(chkTestBuilds);
-            y += 44;
+            y += 40;
 
             var repair = new Button { Text = "Réparer l'installation", Location = new Point(16, y), Size = new Size(190, 30) };
             repair.Click += delegate
             {
+                // Repairing means "make it show again": it also switches a disabled overlay back on.
                 string error = Installer.Install();
+                if (error == null && Installer.GetLayerState() == Installer.LayerState.Disabled) error = Installer.SetLayerEnabled(true);
                 RefreshState();
                 SetStatus(error ?? "Installation vérifiée : tout est en place.");
             };
@@ -504,21 +506,30 @@ namespace HourVR
             var uninstall = new Button { Text = "Désinstaller hourVR", Location = new Point(214, y), Size = new Size(190, 30) };
             uninstall.Click += delegate { Uninstall(); };
             page.Controls.Add(uninstall);
-            y += 48;
+            y += 42;
+
+            // The tick follows what Windows really holds, so it only moves once the change is done.
+            chkDisable = new CheckBox
+            {
+                Text = "Désactiver complètement hourVR (les jeux ne le chargent plus)", Location = new Point(16, y), AutoSize = true, AutoCheck = false,
+            };
+            chkDisable.Click += delegate { ToggleDisabled(); };
+            page.Controls.Add(chkDisable);
+            y += 30;
 
             var folder = new LinkLabel { Text = "Ouvrir le dossier de hourVR (réglages, journal)", Location = new Point(16, y), AutoSize = true };
             folder.LinkClicked += delegate { Open(Installer.InstallDir); };
             page.Controls.Add(folder);
-            y += 26;
+            y += 24;
             var project = new LinkLabel { Text = "Page du projet sur GitHub", Location = new Point(16, y), AutoSize = true };
             project.LinkClicked += delegate { Open(Updater.ProjectUrl); };
             page.Controls.Add(project);
-            y += 40;
+            y += 34;
 
             page.Controls.Add(new Label
             {
                 Location = new Point(16, y),
-                Size = new Size(436, 120),
+                Size = new Size(436, 110),
                 ForeColor = SystemColors.GrayText,
                 Text = "L'overlay se charge tout seul avec chaque jeu OpenXR : ce programme n'a pas besoin de rester ouvert.\r\n\r\n"
                      + "Les réglages changés ici s'appliquent tout de suite, même pendant que le jeu tourne. "
@@ -751,16 +762,29 @@ namespace HourVR
             else UpdatePreview();
         }
 
+        private void ToggleDisabled()
+        {
+            bool disable = Installer.GetLayerState() != Installer.LayerState.Disabled;
+            string error = Installer.SetLayerEnabled(!disable);
+            RefreshState();
+            SetStatus(error ?? (disable
+                ? "hourVR est désactivé : les jeux ne le chargeront plus à leur prochain lancement."
+                : "hourVR est réactivé : il se chargera au prochain lancement d'un jeu."));
+        }
+
         private void RefreshState()
         {
-            bool registered = Installer.IsLayerRegistered();
+            Installer.LayerState state = Installer.GetLayerState();
             bool files = File.Exists(Installer.LayerDll) && File.Exists(Installer.LayerJson);
-            bool ok = registered && files;
-            lblState.Text = ok ? "Overlay installé et actif" : "Overlay non installé";
+            bool ok = state == Installer.LayerState.Enabled && files;
+            bool disabled = state == Installer.LayerState.Disabled && files;
+            chkDisable.Checked = disabled;
+            chkDisable.Enabled = ok || disabled;
+            lblState.Text = ok ? "Overlay installé et actif" : disabled ? "Overlay désactivé" : "Overlay non installé";
             lblState.ForeColor = ok ? Color.FromArgb(0, 128, 60) : Color.FromArgb(190, 80, 0);
             lblVersion.Text = "Version " + BuildInfo.Version + " (build " + BuildInfo.Build + (BuildInfo.Channel == "stable" ? ")" : ", version de test)");
-            lblLayer.Text = ok
-                ? "Overlay déclaré à OpenXR : il se charge avec chaque jeu OpenXR."
+            lblLayer.Text = ok ? "Overlay déclaré à OpenXR : il se charge avec chaque jeu OpenXR."
+                : disabled ? "Overlay désactivé : aucun jeu ne le charge. Décoche la case plus bas pour le réactiver."
                 : "Overlay absent : clique sur « Réparer l'installation ».";
         }
 

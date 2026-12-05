@@ -43,7 +43,7 @@ est gardée séparément pour chaque jeu.
   Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.
   Quand elle sonne, un message rouge passe devant tes yeux.
 - **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu.
-- **Programme** : mises à jour, réparation, désinstallation.
+- **Programme** : mises à jour, réparation, désactivation complète, désinstallation.
 
 Les réglages s'appliquent tout de suite, même pendant que le jeu tourne.
 Le programme n'a pas besoin de rester ouvert.
@@ -60,7 +60,11 @@ bouton **Vérifier les mises à jour** pour le faire sur demande.
   Vérifie aussi que « Afficher l'heure dans le casque » est coché.
 - Le journal `C:\ProgramData\hourVR\hourVR.log` dit, pour chaque jeu, si l'overlay
   s'est chargé.
-- Pour couper l'overlay sans le désinstaller : décoche « Afficher l'heure dans le casque ».
+- Pour masquer l'heure sans rien désinstaller : décoche « Afficher l'heure dans le casque »
+  (ou appuie sur la touche afficher / masquer dans le jeu).
+- Pour que les jeux ne chargent plus du tout hourVR, sans le désinstaller : onglet **Programme**,
+  coche **Désactiver complètement hourVR**. Décoche la case pour le réactiver. Le changement
+  prend effet au prochain lancement du jeu, et Windows demande une autorisation à chaque fois.
 
 ## Pour les développeurs
 

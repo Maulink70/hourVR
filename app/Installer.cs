@@ -59,31 +59,36 @@ namespace HourVR
             return RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         }
 
-        /// <summary>True when OpenXR games will load the overlay.</summary>
-        public static bool IsLayerRegistered()
+        /// <summary>
+        /// What OpenXR knows about the overlay. The declaration is one registry value named after the
+        /// manifest file: 0 = games load the overlay, anything else = declared but switched off.
+        /// </summary>
+        public enum LayerState { Absent, Enabled, Disabled }
+
+        public static LayerState GetLayerState()
         {
             try
             {
                 using (RegistryKey hklm = OpenMachine())
                 using (RegistryKey key = hklm.OpenSubKey(ImplicitLayersKey))
                 {
-                    if (key == null) return false;
+                    if (key == null) return LayerState.Absent;
                     foreach (string name in key.GetValueNames())
                     {
                         if (!SamePath(name, LayerJson)) continue;
                         object value = key.GetValue(name);
-                        return value is int && (int)value == 0; // 0 = enabled
+                        return value is int && (int)value == 0 ? LayerState.Enabled : LayerState.Disabled;
                     }
                 }
             }
             catch (Exception)
             {
             }
-            return false;
+            return LayerState.Absent;
         }
 
         /// <summary>Runs elevated (see Program.Main): writes or removes the registry value.</summary>
-        public static int RegisterLayerElevated(bool register)
+        public static int SetLayerElevated(LayerState wanted)
         {
             try
             {
@@ -94,7 +99,7 @@ namespace HourVR
                     {
                         if (SamePath(name, LayerJson)) key.DeleteValue(name, false);
                     }
-                    if (register) key.SetValue(LayerJson, 0, RegistryValueKind.DWord);
+                    if (wanted != LayerState.Absent) key.SetValue(LayerJson, wanted == LayerState.Enabled ? 0 : 1, RegistryValueKind.DWord);
                 }
                 return 0;
             }
@@ -102,6 +107,18 @@ namespace HourVR
             {
                 return 1;
             }
+        }
+
+        /// <summary>
+        /// Switches the overlay off for all games without removing anything, or back on.
+        /// Returns an error text or null. Takes effect the next time a game starts.
+        /// </summary>
+        public static string SetLayerEnabled(bool enabled)
+        {
+            LayerState wanted = enabled ? LayerState.Enabled : LayerState.Disabled;
+            if (GetLayerState() == LayerState.Absent) return "hourVR n'est pas installé : clique d'abord sur « Réparer l'installation ».";
+            if (GetLayerState() != wanted) RunElevated(enabled ? "--register" : "--disable");
+            return GetLayerState() == wanted ? null : "Il faut accepter la demande d'autorisation de Windows : rien n'a été changé.";
         }
 
         /// <summary>Asks Windows for administrator rights (one confirmation) to change the declaration.</summary>
@@ -273,10 +290,11 @@ namespace HourVR
                 return "Impossible de créer le fichier de réglages : " + e.Message;
             }
 
-            if (!IsLayerRegistered())
+            // An overlay switched off on purpose stays off: installing a newer version must not turn it back on.
+            if (GetLayerState() == LayerState.Absent)
             {
                 RunElevated("--register");
-                if (!IsLayerRegistered())
+                if (GetLayerState() == LayerState.Absent)
                     return "L'overlay n'a pas pu être déclaré à OpenXR. Il faut accepter la demande d'autorisation de Windows (une seule fois).";
             }
 
@@ -294,10 +312,10 @@ namespace HourVR
         /// <summary>Removes the declaration, the shortcuts and the files. Returns an error text or null.</summary>
         public static string Uninstall(bool keepSettings)
         {
-            if (IsLayerRegistered())
+            if (GetLayerState() != LayerState.Absent)
             {
                 RunElevated("--unregister");
-                if (IsLayerRegistered()) return "La désinstallation a besoin de l'autorisation de Windows : rien n'a été retiré.";
+                if (GetLayerState() != LayerState.Absent) return "La désinstallation a besoin de l'autorisation de Windows : rien n'a été retiré.";
             }
             foreach (string link in ShortcutPaths())
             {
