@@ -29,36 +29,26 @@ Le fichier téléchargé peut ensuite être supprimé : le programme est install
 | **Ctrl + Page suivante** (PageDown) | Masque ou réaffiche l'heure, jusqu'à la fin de la partie. Pendant une alarme : arrête l'alarme. |
 | **Ctrl + F11** | Déplace l'heure à l'endroit que tu regardes, pour ce jeu (gauche / droite et hauteur ; la distance ne change pas). |
 
-| **Ctrl + P** | Ouvre le menu de réglage dans le casque, passe à la page suivante, puis le ferme. |
-| **Ctrl + flèches** | Menu ouvert : change les deux valeurs de la page affichée. |
+| **Ctrl + P** | Ouvre ou ferme le menu de réglage dans le casque. |
+| **Ctrl + ← / →** | Menu ouvert : change d'onglet, ou change la valeur de l'option choisie. |
+| **Ctrl + ↑ / ↓** | Menu ouvert : monte ou descend d'une ligne. |
 
 Les touches se changent dans le programme (sauf les flèches).
 
 ### Régler sans enlever le casque
 
-**Ctrl + P** affiche un petit menu en haut de la vue. Chaque page règle deux valeurs avec
-**Ctrl + flèches** (garder la touche enfoncée va plus vite) :
+**Ctrl + P** affiche un petit menu en haut de la vue. Il s'ouvre sur ses deux onglets :
 
-| Page | ← → | ↑ ↓ |
-| --- | --- | --- |
-| 1 Position | gauche / droite | hauteur |
-| 2 Distance et taille | taille des caractères | distance |
-| 3 Rotation et inclinaison | rotation | inclinaison |
-| 4 Luminosité et fond | luminosité | fond sombre |
+- **Position** : gauche / droite, hauteur, distance, rotation, inclinaison ;
+- **Affichage** : taille, luminosité, fond sombre.
 
-**Ctrl + P** passe à la page suivante ; après la page 4 le menu se ferme. Il se ferme aussi
-tout seul après 15 secondes sans touche. Le résultat se voit tout de suite, et la position
-est enregistrée pour ce jeu : elle est retrouvée au prochain lancement.
+**Ctrl + ← / →** passe d'un onglet à l'autre. **Ctrl + ↓** descend dans les options de
+l'onglet ; sur une option, **Ctrl + ← / →** change sa valeur (garder la touche enfoncée va
+plus vite). **Ctrl + ↑** remonte jusqu'aux onglets. **Ctrl + P** ferme le menu ; il se ferme
+aussi tout seul après 15 secondes sans touche.
 
-L'heure s'affiche dès le lancement du jeu, sans appuyer sur rien, et elle est fixe dans
-le cockpit, comme une montre posée sur le tableau de bord. Sa position se compte depuis
-ta tête : hourVR retient ta place assise pour chaque jeu, afin que l'heure revienne au
-même endroit à la partie suivante.
-
-Pour la déplacer : regarde l'endroit voulu et appuie sur **Ctrl + F11**. La position
-est gardée séparément pour chaque jeu : un jeu placé ainsi ne suit plus le réglage
-« Tous les jeux » de l'onglet Position, il a sa propre ligne dans la liste « Réglage pour ».
-Un jeu jamais réglé reprend la position de « Tous les jeux ».
+Le résultat se voit tout de suite. La position est enregistrée pour ce jeu et retrouvée à
+son prochain lancement ; la taille, la luminosité et le fond valent pour tous les jeux.
 
 ## Le programme de réglages
 

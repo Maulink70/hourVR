@@ -30,7 +30,7 @@ namespace {
 const char* const kLayerName = "XR_APILAYER_MAULINK_hourvr";
 const double kPanelMetersPerPixel = 0.30 / 1024.0; // at "taille=100"
 const double kBannerWidthMeters = 0.55;
-const double kMenuWidthMeters = 0.46; // one metre ahead, in the upper part of the view
+const double kMenuWidthMeters = 0.40; // one metre ahead, in the upper part of the view
 const int kMenuIdleSeconds = 15;      // the menu closes by itself
 const double kPi = 3.14159265358979323846;
 
@@ -90,7 +90,7 @@ class Overlay {
         Position pos;
         int sizePercent = 80;
         Hotkey keyToggle, keyPlace, keyMenu;
-        int menuPage = 0;            // adjustment menu: 0 closed, else the page shown
+        bool menuOpen = false;       // the adjustment menu is shown
         uint32_t menuOpenSerial = 0; // the first drawing made since the menu was opened
     };
     struct Requests {
@@ -104,8 +104,10 @@ class Overlay {
         bool anchorReused = false; // ...it is the one kept from the last session: nothing to save
         bool anchorFallback = false;
         Pose anchor;
-        bool menuNext = false;      // the menu key: open, next page, close
-        int menuH = 0, menuV = 0;   // arrow steps pressed while the menu is open
+        bool menuToggle = false;    // the menu key: open, close
+        int menuMove = 0;           // menu open: Ctrl+Down (+) / Ctrl+Up (-), from one option to the next
+        int menuSteps = 0;          // menu open: Ctrl+Right (+) / Ctrl+Left (-), the value of the option (a held key repeats)
+        int menuTaps = 0;           // ...the same keys, counted once per press: from one tab to the other
         bool republish = false;
     };
 
@@ -126,7 +128,8 @@ class Overlay {
     XrCompositionLayerQuad m_quadPanel{}, m_quadBanner{}, m_quadMenu{};
     Bitmap m_stage;
     HotkeyTrigger m_trigToggle, m_trigPlace, m_trigMenu;
-    KeyRepeat m_repLeft, m_repRight, m_repUp, m_repDown;
+    KeyRepeat m_repLeft, m_repRight;
+    bool m_upWasDown = false, m_downWasDown = false, m_leftWasDown = false, m_rightWasDown = false;
     uint32_t m_menuShown = 0; // serial of the menu drawing now in the swapchain
     // Where the player sits (head position and heading when the session starts). The panel's
     // position is counted from there, not from the runtime's origin, which can be anywhere.
@@ -382,20 +385,28 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         else
             m_requests.toggle = true;
     }
-    // The adjustment menu: its key opens it and turns the pages, Ctrl+arrows change the values.
+    // The adjustment menu: its key opens and closes it; Ctrl+Up/Down go up and down (one line per
+    // press), Ctrl+Left/Right change the tab or the value (for a value, a key held down repeats).
     if (m_trigMenu.poll(fs.keyMenu, isKeyDown)) {
         std::lock_guard<std::mutex> shared(m_sharedMutex);
-        m_requests.menuNext = true;
+        m_requests.menuToggle = true;
     }
     {
-        const bool on = fs.menuPage > 0 && isKeyDown(0x11) && !isKeyDown(0x12) && !isKeyDown(0x10);
+        const bool on = fs.menuOpen && isKeyDown(0x11) && !isKeyDown(0x12) && !isKeyDown(0x10);
         const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
-        const int h = m_repRight.poll(on && isKeyDown(0x27), nowMs) - m_repLeft.poll(on && isKeyDown(0x25), nowMs);
-        const int v = m_repUp.poll(on && isKeyDown(0x26), nowMs) - m_repDown.poll(on && isKeyDown(0x28), nowMs);
-        if (h != 0 || v != 0) {
+        const bool left = on && isKeyDown(0x25), up = on && isKeyDown(0x26), right = on && isKeyDown(0x27), down = on && isKeyDown(0x28);
+        const int steps = m_repRight.poll(right, nowMs) - m_repLeft.poll(left, nowMs);
+        const int taps = (right && !m_rightWasDown ? 1 : 0) - (left && !m_leftWasDown ? 1 : 0);
+        const int move = (down && !m_downWasDown ? 1 : 0) - (up && !m_upWasDown ? 1 : 0);
+        m_leftWasDown = left;
+        m_upWasDown = up;
+        m_rightWasDown = right;
+        m_downWasDown = down;
+        if (steps != 0 || taps != 0 || move != 0) {
             std::lock_guard<std::mutex> shared(m_sharedMutex);
-            m_requests.menuH += h;
-            m_requests.menuV += v;
+            m_requests.menuSteps += steps;
+            m_requests.menuTaps += taps;
+            m_requests.menuMove += move;
         }
     }
     if (fs.placeSeq != m_placeSeq) fs.pos = m_placedPos; // placed a moment ago, not saved yet
@@ -466,8 +477,9 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q));
         added = true;
     }
-    if (fs.menuPage > 0 && m_menu.hasContent && m_menu.usedW > 0 && m_menuShown >= fs.menuOpenSerial) {
+    if (fs.menuOpen && m_menu.hasContent && m_menu.usedW > 0 && m_menuShown >= fs.menuOpenSerial) {
         // Follows the head, above the centre of the view, so that it never hides the clock being moved.
+        // Its top edge stays where it is when the number of lines changes from one tab to the other.
         const double mpp = kMenuWidthMeters / kMenuWidth;
         XrCompositionLayerQuad& q = m_quadMenu;
         q = XrCompositionLayerQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -478,7 +490,7 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         q.subImage.imageRect.offset = {m_menu.usedX, m_menu.usedY};
         q.subImage.imageRect.extent = {m_menu.usedW, m_menu.usedH};
         q.pose.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-        q.pose.position = {0.0f, 0.17f, -1.0f};
+        q.pose.position = {0.0f, static_cast<float>(0.25 - m_menu.usedH * mpp / 2), -1.0f};
         q.size = {static_cast<float>(m_menu.usedW * mpp), static_cast<float>(m_menu.usedH * mpp)};
         layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&q));
         added = true;
@@ -502,10 +514,11 @@ void Overlay::workerMain() {
     uint32_t savedPlaceSeq = 0;
     // Adjustment menu. Values changed there are applied at once and saved a moment later (or when
     // the menu closes): the position in this game's own section, the rest with the general settings.
-    int menuPage = 0;
+    bool menuOpen = false, menuDrawn = false;
+    MenuState menu; // the tab and the line selected; kept while the game runs
     Clock::time_point menuTouched{}, lastEdit{};
     bool unsavedPos = false, unsavedLook = false, menuOpening = false;
-    std::vector<std::string> lastMenu;
+    MenuView lastMenu;
     uint32_t menuSerial = 0, menuOpenSerial = 0;
     uint64_t stamp = ~0ull;
     Clock::time_point lastCheck{};
@@ -615,11 +628,11 @@ void Overlay::workerMain() {
                  req.placePos.yawDeg, req.placePos.pitchDeg);
         }
         if (req.placeIgnored) logf("placement ignored: the gaze does not reach the panel's distance");
-        if (req.menuNext) {
-            menuPage = (menuPage + 1) % (kMenuPages + 1);
+        if (req.menuToggle) {
+            menuOpen = !menuOpen;
             menuTouched = tick;
-            if (menuPage == 1) {
-                lastMenu.clear();
+            if (menuOpen) {
+                menuDrawn = false;
                 menuOpening = true;
                 if (!(keyUsed ? keyVisible : cfg.visible)) { // adjusting the clock also shows it
                     keyUsed = true;
@@ -627,18 +640,21 @@ void Overlay::workerMain() {
                 }
             }
         }
-        if (menuPage > 0 && (req.menuH != 0 || req.menuV != 0)) {
+        if (menuOpen && (req.menuMove != 0 || req.menuSteps != 0 || req.menuTaps != 0)) {
+            menuMoveRow(menu, req.menuMove);
+            menuMoveTab(menu, req.menuTaps); // on the row of tabs only
             Position pos = cfg.positionFor(game);
-            const int changed = adjustFromMenu(menuPage, req.menuH, req.menuV, pos, cfg);
+            const int changed = adjustFromMenu(menuItem(menu), req.menuSteps, pos, cfg); // on an option only
             if (changed & kMenuPosition) {
                 cfg.gamePos[toLower(game)] = pos;
                 unsavedPos = true;
             }
             if (changed & kMenuLook) unsavedLook = true;
-            menuTouched = lastEdit = tick;
+            if (changed != kMenuNothing) lastEdit = tick;
+            menuTouched = tick;
         }
-        if (menuPage > 0 && tick - menuTouched > std::chrono::seconds(kMenuIdleSeconds)) menuPage = 0;
-        if ((unsavedPos || unsavedLook) && (menuPage == 0 || tick - lastEdit > std::chrono::milliseconds(700))) {
+        if (menuOpen && tick - menuTouched > std::chrono::seconds(kMenuIdleSeconds)) menuOpen = false;
+        if ((unsavedPos || unsavedLook) && (!menuOpen || tick - lastEdit > std::chrono::milliseconds(700))) {
             const bool moved = unsavedPos;
             persist([](Ini&) {});
             const Position& p = cfg.positionFor(game);
@@ -650,7 +666,7 @@ void Overlay::workerMain() {
         if (req.ack) alarm.acknowledge();
         if (req.republish) {
             panelDrawn = false;
-            lastMenu.clear();
+            menuDrawn = false;
         }
 
         // Alarm.
@@ -715,13 +731,17 @@ void Overlay::workerMain() {
             panelDrawn = true;
         }
 
-        if (menuPage > 0) {
-            std::vector<std::string> lines = menuLines(lang, menuPage, cfg.positionFor(game), cfg);
-            if (lines != lastMenu) {
-                std::vector<std::wstring> wide;
-                for (const std::string& line : lines) wide.push_back(widen(line));
+        if (menuOpen) {
+            const MenuText text = menuText(lang, menu, cfg.positionFor(game), cfg);
+            MenuView view;
+            for (const auto& name : text.tabs) view.tabs.push_back(widen(name));
+            view.tab = menu.tab;
+            for (const auto& item : text.items) view.items.emplace_back(widen(item.first), widen(item.second));
+            view.row = menu.row;
+            view.help = widen(text.help);
+            if (!menuDrawn || !(view == lastMenu)) {
                 Bitmap menu;
-                const bool drawn = renderMenu(wide, m_pixelFormat, menu);
+                const bool drawn = renderMenu(view, m_pixelFormat, menu);
                 if (drawn) {
                     std::lock_guard<std::mutex> shared(m_sharedMutex);
                     m_menuBmp = std::move(menu);
@@ -733,7 +753,8 @@ void Overlay::workerMain() {
                     menuOpenSerial = drawn ? menuSerial : menuSerial + 1;
                     menuOpening = false;
                 }
-                lastMenu = std::move(lines);
+                lastMenu = std::move(view);
+                menuDrawn = true;
             }
         }
 
@@ -759,7 +780,7 @@ void Overlay::workerMain() {
             m_frame.keyToggle = cfg.keyToggle;
             m_frame.keyPlace = cfg.keyPlace;
             m_frame.keyMenu = cfg.keyMenu;
-            m_frame.menuPage = menuPage;
+            m_frame.menuOpen = menuOpen;
             m_frame.menuOpenSerial = menuOpenSerial;
         }
 

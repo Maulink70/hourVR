@@ -179,16 +179,34 @@ std::string alarmLine(const std::string& lang, int hour, int minute, int64_t sec
 std::string bannerText(const std::string& lang, int hour, int minute, const std::string& message);
 
 // ---------------------------------------------------------------------------------------------
-// Adjustment menu in the headset: the menu key opens it and goes from page to page, Ctrl+arrows
-// change the two values of the page. Pages: 1 position, 2 distance and size, 3 rotation and
-// tilt, 4 brightness and background. Page 0 means closed.
+// Adjustment menu in the headset. The menu key opens and closes it. At the top, a row of tabs:
+// Ctrl+Left/Right go from one tab to the other. Ctrl+Down goes down into the options of the
+// tab, Ctrl+Up back up; on an option, Ctrl+Left/Right change its value.
 // ---------------------------------------------------------------------------------------------
-const int kMenuPages = 4;
+// Options: 0 left/right, 1 height, 2 distance, 3 rotation, 4 tilt (tab "position");
+// 5 size, 6 brightness, 7 background (tab "display").
+const int kMenuItems = 8;
+const int kMenuTabs = 2;
+struct MenuState {
+    int tab = 0;
+    int row = 0; // 0: the row of tabs; 1 and more: an option of the tab
+};
+int menuTabSize(int tab);
+// Ctrl+Down (+) / Ctrl+Up (-): goes round, through the row of tabs.
+void menuMoveRow(MenuState& state, int steps);
+// Ctrl+Right (+) / Ctrl+Left (-) on the row of tabs: the next tab; does nothing on an option.
+void menuMoveTab(MenuState& state, int steps);
+// The option selected, or -1 on the row of tabs.
+int menuItem(const MenuState& state);
 enum MenuChange { kMenuNothing = 0, kMenuPosition = 1, kMenuLook = 2 };
-// Applies arrow steps: horiz = right (+) / left (-), vert = up (+) / down (-). Returns what changed.
-int adjustFromMenu(int page, int horiz, int vert, Position& pos, Config& cfg);
-// The four lines shown: title, value changed by left/right, value changed by up/down, help.
-std::vector<std::string> menuLines(const std::string& lang, int page, const Position& pos, const Config& cfg);
+// Changes an option: right (+) raises the value, left (-) lowers it. Returns what changed.
+int adjustFromMenu(int item, int steps, Position& pos, Config& cfg);
+struct MenuText {
+    std::vector<std::string> tabs;
+    std::vector<std::pair<std::string, std::string>> items; // options of the tab shown: name, value
+    std::string help;
+};
+MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg);
 
 // ---------------------------------------------------------------------------------------------
 // Pose math (OpenXR conventions: right-handed, +Y up, -Z forward)

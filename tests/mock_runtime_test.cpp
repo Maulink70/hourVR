@@ -918,10 +918,12 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
     CHECK(readIni().has("position:mock_runtime_test.exe", "x_cm")); // saved for this game only
     CHECK(!readIni().has("position", "x_cm") || readIni().get("position", "x_cm") == "0.0");
 
-    // 7b. The adjustment menu in the headset: Ctrl+P opens it and turns its pages, Ctrl+arrows change the values.
+    // 7b. The adjustment menu in the headset: Ctrl+P opens and closes it; a row of tabs at the top
+    //     (Ctrl+Left/Right), Ctrl+Down into the options of the tab, Ctrl+Left/Right change the value.
     std::printf("- adjustment menu\n");
     {
-        const int ctrlP[] = {0x11, 0x50}, ctrlRight[] = {0x11, 0x27}, ctrlUp[] = {0x11, 0x26};
+        const int ctrlP[] = {0x11, 0x50}, ctrlLeft[] = {0x11, 0x25}, ctrlUp[] = {0x11, 0x26}, ctrlRight[] = {0x11, 0x27},
+                  ctrlDown[] = {0x11, 0x28};
         auto tap = [&](const int* keys) {
             api.setKeys(keys, 2);
             submitFrame(api, mock);
@@ -941,23 +943,17 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         };
         CHECK(findQuad(mock, mock.spaceView) == nullptr);
         tap(ctrlRight); // the arrows do nothing while the menu is closed
+        tap(ctrlDown);
         tap(ctrlP);
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
-        if (const auto* m = findQuad(mock, mock.spaceView)) {
-            // Follows the head, above the centre of the view: it does not hide the clock being moved.
-            CHECK(m->pose.position.y > 0.1f && std::fabs(m->pose.position.z + 1.0f) < 1e-4f);
-            REQUIRE(capture(mock, *m, prefix + L"6_menu.png", shot));
-            int lit = 0;
-            for (size_t i = 0; i < shot.rgba.size(); i += 4)
-                if (shot.rgba[i + 3] >= 250 && shot.rgba[i] > 200 && shot.rgba[i + 1] > 200 && shot.rgba[i + 2] > 200) lit++;
-            std::printf("  menu: white pixels %d\n", lit);
-            CHECK(lit > 2000); // the two value lines
-        }
-        // Page 1: one press to the right moves the clock half a centimetre, and it is seen at once.
+        // The menu opens on its tabs. Down: the first option (left / right). One press to the right
+        // moves the clock half a centimetre, seen at once.
+        tap(ctrlDown);
         tap(ctrlRight);
         CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, placedY, startDist, 30, -60)); }));
-        // A key held down repeats. The position is saved for this game shortly after the last change.
-        api.setKeys(ctrlUp, 2);
+        // Next option (height). A key held down repeats; the position is saved for this game shortly after.
+        tap(ctrlDown);
+        api.setKeys(ctrlRight, 2);
         for (int i = 0; i < 18; i++) {
             submitFrame(api, mock);
             Sleep(50);
@@ -966,32 +962,66 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         submitFrame(api, mock);
         CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "x_cm") == text(placedX + 0.5) && readIni().get(gameSec, "y_cm") != text(placedY); }));
         const double raised = std::atof(readIni().get(gameSec, "y_cm").c_str());
-        std::printf("  held up: %.1f cm\n", raised - placedY);
+        std::printf("  key held: %.1f cm\n", raised - placedY);
         CHECK(raised > placedY + 2.0 && raised < placedY + 15.0);
         CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, raised, startDist, 30, -60)); }));
-        // Page 2: up = farther, right = bigger characters.
-        tap(ctrlP);
-        tap(ctrlUp);
+        // Third option (distance): right = farther.
+        tap(ctrlDown);
+        tap(ctrlRight);
         CHECK(pump(api, mock, [&] { return panelAt(panelPose(anchor1, placedX + 0.5, raised, startDist + 0.5, 30, -60)); }));
+        if (const auto* m = findQuad(mock, mock.spaceView)) {
+            // Follows the head, above the centre of the view: it does not hide the clock being moved.
+            CHECK(m->pose.position.y > 0.1f && std::fabs(m->pose.position.z + 1.0f) < 1e-4f);
+            CHECK(m->pose.position.y - m->size.height / 2 > 0.03f);
+            Sleep(200);
+            submitFrame(api, mock); // the drawing with the third option selected is in place
+            submitFrame(api, mock);
+            REQUIRE(capture(mock, *findQuad(mock, mock.spaceView), prefix + L"6_menu.png", shot));
+            int lit = 0;
+            for (size_t i = 0; i < shot.rgba.size(); i += 4)
+                if (shot.rgba[i + 3] >= 250 && shot.rgba[i] > 200 && shot.rgba[i + 1] > 200 && shot.rgba[i + 2] > 200) lit++;
+            std::printf("  menu: white pixels %d\n", lit);
+            CHECK(lit > 1500); // the selected line
+        }
+        // Two options further (tilt): left lowers the value.
+        tap(ctrlDown);
+        tap(ctrlDown);
+        tap(ctrlLeft);
+        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "inclinaison_deg") == "-60.5"; }));
+        // Down from the last option: back on the tabs. Right: the second tab, which has fewer lines;
+        // the menu keeps its top edge. Its first option (size): the characters grow.
         const float widthSmall = findQuad(mock, mock.spaceLocal) ? findQuad(mock, mock.spaceLocal)->size.width : 0.0f;
+        const XrCompositionLayerQuad tall = findQuad(mock, mock.spaceView) ? *findQuad(mock, mock.spaceView) : XrCompositionLayerQuad{};
+        tap(ctrlDown);
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] {
+            const auto* m = findQuad(mock, mock.spaceView);
+            return m && m->size.height < tall.size.height * 0.9f;
+        }));
+        if (const auto* m = findQuad(mock, mock.spaceView)) {
+            CHECK(std::fabs((m->pose.position.y + m->size.height / 2) - (tall.pose.position.y + tall.size.height / 2)) < 1e-4f);
+            REQUIRE(capture(mock, *m, prefix + L"7_menu_affichage.png", shot));
+        }
+        tap(ctrlDown);
         tap(ctrlRight);
         CHECK(pump(api, mock, [&] {
             const auto* q = findQuad(mock, mock.spaceLocal);
             return q && q->size.width > widthSmall * 1.01f;
         }));
         CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "distance_cm") == text(startDist + 0.5) && readIni().get("general", "taille") == "81"; }));
-        // Page 3: left turns it to the left, up turns its face upwards.
-        tap(ctrlP);
+        // Up: the tabs; up again goes round to the last option (background).
         tap(ctrlUp);
-        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "inclinaison_deg") == "-60.5"; }));
-        // Page 4, then the key closes the menu.
-        tap(ctrlP);
+        tap(ctrlUp);
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "fond_opacite") == "61"; }));
+        // The key closes the menu; the arrows then do nothing.
         CHECK(findQuad(mock, mock.spaceView) != nullptr);
         tap(ctrlP);
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
-        tap(ctrlRight); // closed again: the arrows do nothing
+        tap(ctrlRight);
         Sleep(900);
         submitFrame(api, mock);
+        CHECK(readIni().get("general", "fond_opacite") == "61");
         CHECK(readIni().get(gameSec, "x_cm") == text(placedX + 0.5));
         CHECK(readIni().get("general", "luminosite", "100") == "100");
         CHECK(readIni().get("position", "x_cm", "0.0") == "0.0"); // the setting for all games is not touched

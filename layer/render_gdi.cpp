@@ -21,6 +21,14 @@ struct Line {
     int boxH;    // height reserved for the line
     uint32_t color;
     int weight;
+    // Menu lines: "text" on the left (after a margin that holds the mark of the selected line),
+    // "right" against the right edge, on a lighter band when selected.
+    std::wstring right;
+    bool selected = false;
+    // The row of tabs of the menu: cells of equal width, the tab shown in the line's colour and
+    // weight (on the lighter band when the row is selected), the others dimmed.
+    std::vector<std::wstring> tabs;
+    int activeTab = 0;
 };
 
 struct LinearColor {
@@ -98,34 +106,77 @@ bool renderLines(const std::vector<Line>& lines, const std::wstring& face, int c
     if (!canvas.ok()) return false;
 
     // Layout and text.
+    struct Cell {
+        int x0, x1;
+        LinearColor color;
+        bool selected;
+    };
     struct Band {
         int y0, y1;
         LinearColor color;
+        bool selected;
+        std::vector<Cell> cells; // parts of the line with their own colour
     };
+    const int kMark = 46; // margin of the menu lines, canvas pixels
     std::vector<Band> bands;
     const int maxTextW = (canvasW - 2 * padX) * kSS;
     int widest = 0;
     int y = padTop;
     for (const auto& line : lines) {
+        if (!line.tabs.empty()) {
+            const int count = static_cast<int>(line.tabs.size());
+            Band band{y, y + line.boxH, toLinear(line.color), false, {}};
+            for (int i = 0; i < count; i++) {
+                const bool active = i == line.activeTab;
+                const int x0 = padX + (canvasW - 2 * padX) * i / count, x1 = padX + (canvasW - 2 * padX) * (i + 1) / count;
+                HFONT tabFont = makeFont(face, line.fontPx * kSS, active ? line.weight : FW_NORMAL);
+                if (!tabFont) return false;
+                RECT rc{x0 * kSS, y * kSS, x1 * kSS, (y + line.boxH) * kSS};
+                const HGDIOBJ oldFont = SelectObject(canvas.dc(), tabFont);
+                DrawTextW(canvas.dc(), line.tabs[i].c_str(), static_cast<int>(line.tabs[i].size()), &rc,
+                          DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+                SelectObject(canvas.dc(), oldFont);
+                DeleteObject(tabFont);
+                band.cells.push_back({x0, x1, toLinear(active ? line.color : 0x8E98A4), active && line.selected});
+            }
+            widest = maxTextW;
+            bands.push_back(band);
+            y += line.boxH;
+            continue;
+        }
         int fontPx = line.fontPx * kSS;
         HFONT font = makeFont(face, fontPx, line.weight);
         if (!font) return false;
-        int w = textWidth(canvas.dc(), font, line.text);
+        const bool columns = !line.right.empty();
+        auto measure = [&](HFONT f) {
+            int total = textWidth(canvas.dc(), f, line.text);
+            if (columns) total += textWidth(canvas.dc(), f, line.right) + (kMark + 30) * kSS;
+            return total;
+        };
+        int w = measure(font);
         if (w > maxTextW && w > 0) { // too long: shrink the font to fit
             DeleteObject(font);
             fontPx = std::max(8, fontPx * maxTextW / w);
             font = makeFont(face, fontPx, line.weight);
             if (!font) return false;
-            w = std::min(maxTextW, textWidth(canvas.dc(), font, line.text));
+            w = std::min(maxTextW, measure(font));
         }
-        widest = std::max(widest, w);
-        RECT rc{0, y * kSS, canvasW * kSS, (y + line.boxH) * kSS};
+        widest = std::max(widest, columns ? maxTextW : w);
         const HGDIOBJ old = SelectObject(canvas.dc(), font);
-        DrawTextW(canvas.dc(), line.text.c_str(), static_cast<int>(line.text.size()), &rc,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP);
+        const UINT flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP;
+        if (columns) {
+            RECT rc{padX * kSS, y * kSS, (canvasW - padX) * kSS, (y + line.boxH) * kSS};
+            if (line.selected) DrawTextW(canvas.dc(), L"\x25BA", 1, &rc, DT_LEFT | flags);
+            DrawTextW(canvas.dc(), line.right.c_str(), static_cast<int>(line.right.size()), &rc, DT_RIGHT | flags);
+            rc.left += kMark * kSS;
+            DrawTextW(canvas.dc(), line.text.c_str(), static_cast<int>(line.text.size()), &rc, DT_LEFT | flags);
+        } else {
+            RECT rc{0, y * kSS, canvasW * kSS, (y + line.boxH) * kSS};
+            DrawTextW(canvas.dc(), line.text.c_str(), static_cast<int>(line.text.size()), &rc, DT_CENTER | flags);
+        }
         SelectObject(canvas.dc(), old);
         DeleteObject(font);
-        bands.push_back({y, y + line.boxH, toLinear(line.color)});
+        bands.push_back({y, y + line.boxH, toLinear(line.color), line.selected, {}});
         y += line.boxH;
     }
     GdiFlush();
@@ -154,19 +205,28 @@ bool renderLines(const std::vector<Line>& lines, const std::wstring& face, int c
         return fmt.srgb ? encodeSrgb[static_cast<int>(linear * 4096.0 + 0.5)] : static_cast<uint8_t>(linear * 255.0 + 0.5);
     };
 
-    const LinearColor bg = toLinear(kBackground);
+    const LinearColor bgPlain = toLinear(kBackground), bgSelected = toLinear(0x2A3644);
     const double bgAlpha = bgOpacity / 100.0;
     const double radius = std::min(28.0, std::min(usedW, usedH) / 2.0);
     size_t band = 0;
     for (int py = 0; py < usedH; py++) {
         while (band + 1 < bands.size() && py >= bands[band].y1) band++;
-        const LinearColor text = bands.empty() ? LinearColor{1, 1, 1} : bands[band].color;
+        const bool inBand = !bands.empty() && py >= bands[band].y0 && py < bands[band].y1;
+        const LinearColor lineText = bands.empty() ? LinearColor{1, 1, 1} : bands[band].color;
+        const LinearColor lineBg = inBand && bands[band].selected ? bgSelected : bgPlain;
         uint8_t* row = &out.px[(static_cast<size_t>(py) * canvasW + usedX) * 4];
         for (int px = usedX; px < usedX + usedW; px++, row += 4) {
             int sum = 0;
             for (int sy = 0; sy < kSS; sy++)
                 for (int sx = 0; sx < kSS; sx++) sum += canvas.coverage(px * kSS + sx, py * kSS + sy);
             const double cov = sum / (255.0 * kSS * kSS);
+            LinearColor text = lineText, bg = lineBg;
+            if (inBand)
+                for (const Cell& cell : bands[band].cells)
+                    if (px >= cell.x0 && px < cell.x1) {
+                        text = cell.color;
+                        if (cell.selected) bg = bgSelected;
+                    }
             const double back = bgAlpha * roundRectCoverage(px + 0.5, py + 0.5, usedX, 0, usedW, usedH, radius) * (1.0 - cov);
             const double alpha = cov + back;
             if (alpha <= 0.0) continue;
@@ -198,15 +258,23 @@ bool renderBanner(const std::wstring& text, const std::wstring& font, const Pixe
     return renderLines(lines, font, kBannerWidth, kBannerHeight, 48, 20, 20, 85, fmt, out);
 }
 
-bool renderMenu(const std::vector<std::wstring>& text, const PixelFormat& fmt, Bitmap& out) {
-    if (text.size() != 4) return false;
+bool renderMenu(const MenuView& menu, const PixelFormat& fmt, Bitmap& out) {
     std::vector<Line> lines;
-    lines.push_back({text[0], 54, 76, 0xFFB000, FW_BOLD});
-    lines.push_back({text[1], 62, 84, 0xFFFFFF, FW_SEMIBOLD});
-    lines.push_back({text[2], 62, 84, 0xFFFFFF, FW_SEMIBOLD});
-    lines.push_back({text[3], 38, 60, 0xB4BCC6, FW_NORMAL});
+    Line tabs{L"", 46, 74, 0xFFB000, FW_BOLD};
+    tabs.tabs = menu.tabs;
+    tabs.activeTab = menu.tab;
+    tabs.selected = menu.row == 0;
+    lines.push_back(tabs);
+    for (size_t i = 0; i < menu.items.size(); i++) {
+        const bool selected = static_cast<int>(i) + 1 == menu.row;
+        Line line{menu.items[i].first, 42, 58, selected ? 0xFFFFFFu : 0xC4CCD6u, selected ? FW_BOLD : FW_NORMAL};
+        line.right = menu.items[i].second.empty() ? L" " : menu.items[i].second;
+        line.selected = selected;
+        lines.push_back(line);
+    }
+    lines.push_back({menu.help, 30, 56, 0xA8B2BE, FW_NORMAL});
     // Always the same font: it has the arrows, whatever font was chosen for the clock.
-    return renderLines(lines, L"Segoe UI", kMenuWidth, kMenuHeight, 40, 14, 16, 88, fmt, out);
+    return renderLines(lines, L"Segoe UI", kMenuWidth, kMenuHeight, 36, 10, 10, 88, fmt, out);
 }
 
 } // namespace hourvr

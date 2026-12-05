@@ -601,26 +601,61 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
 // ---------------------------------------------------------------------------------------------
 // Adjustment menu
 // ---------------------------------------------------------------------------------------------
-int adjustFromMenu(int page, int horiz, int vert, Position& pos, Config& cfg) {
-    if (horiz == 0 && vert == 0) return kMenuNothing;
+namespace {
+const int kTabFirst[kMenuTabs + 1] = {0, 5, kMenuItems}; // first option of each tab
+int wrap(int v, int n) {
+    v %= n;
+    return v < 0 ? v + n : v;
+}
+} // namespace
+
+int menuTabSize(int tab) {
+    return tab >= 0 && tab < kMenuTabs ? kTabFirst[tab + 1] - kTabFirst[tab] : 0;
+}
+
+void menuMoveRow(MenuState& state, int steps) {
+    state.tab = clampInt(state.tab, 0, kMenuTabs - 1);
+    state.row = wrap(state.row + steps, menuTabSize(state.tab) + 1);
+}
+
+void menuMoveTab(MenuState& state, int steps) {
+    if (state.row != 0) return;
+    state.tab = wrap(state.tab + steps, kMenuTabs);
+}
+
+int menuItem(const MenuState& state) {
+    if (state.tab < 0 || state.tab >= kMenuTabs || state.row < 1 || state.row > menuTabSize(state.tab)) return -1;
+    return kTabFirst[state.tab] + state.row - 1;
+}
+
+int adjustFromMenu(int item, int steps, Position& pos, Config& cfg) {
+    if (steps == 0) return kMenuNothing;
     const Position before = pos;
     const int size = cfg.sizePercent, brightness = cfg.brightness, background = cfg.bgOpacity;
-    switch (page) {
-    case 1: // left/right, height
-        pos.xCm = clampD(pos.xCm + 0.5 * horiz, -300, 300);
-        pos.yCm = clampD(pos.yCm + 0.5 * vert, -300, 300);
+    switch (item) {
+    case 0:
+        pos.xCm = clampD(pos.xCm + 0.5 * steps, -300, 300);
         break;
-    case 2: // up = farther; right = bigger
-        pos.distCm = clampD(pos.distCm + 0.5 * vert, 20, 300);
-        cfg.sizePercent = clampInt(cfg.sizePercent + horiz, 20, 400);
+    case 1:
+        pos.yCm = clampD(pos.yCm + 0.5 * steps, -300, 300);
         break;
-    case 3: // left = turned to the left (+); up = face turned upwards (-)
-        pos.yawDeg = clampD(pos.yawDeg - 0.5 * horiz, -180, 180);
-        pos.pitchDeg = clampD(pos.pitchDeg - 0.5 * vert, -90, 90);
+    case 2:
+        pos.distCm = clampD(pos.distCm + 0.5 * steps, 20, 300); // never against the face
+        break;
+    case 3:
+        pos.yawDeg = clampD(pos.yawDeg + 0.5 * steps, -180, 180);
         break;
     case 4:
-        cfg.brightness = clampInt(cfg.brightness + horiz, 10, 100);
-        cfg.bgOpacity = clampInt(cfg.bgOpacity + vert, 0, 100);
+        pos.pitchDeg = clampD(pos.pitchDeg + 0.5 * steps, -90, 90);
+        break;
+    case 5:
+        cfg.sizePercent = clampInt(cfg.sizePercent + steps, 20, 400);
+        break;
+    case 6:
+        cfg.brightness = clampInt(cfg.brightness + steps, 10, 100);
+        break;
+    case 7:
+        cfg.bgOpacity = clampInt(cfg.bgOpacity + steps, 0, 100);
         break;
     default:
         return kMenuNothing;
@@ -631,69 +666,45 @@ int adjustFromMenu(int page, int horiz, int vert, Position& pos, Config& cfg) {
     return changed;
 }
 
-std::vector<std::string> menuLines(const std::string& lang, int page, const Position& pos, const Config& cfg) {
+MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg) {
     struct Texts {
-        const char* menu;
-        const char* titles[kMenuPages];
-        const char* horiz[kMenuPages];
-        const char* vert[kMenuPages];
-        const char* adjust;
-        const char* next;
+        const char* tabs[kMenuTabs];
+        const char* names[kMenuItems];
+        const char* tab;     // what left/right do on the row of tabs
+        const char* options; // what down does there
+        const char* choose;
+        const char* change;
         const char* close;
     };
-    static const Texts fr = {"R\xC3\xA9glage",
-                             {"Position", "Distance et taille", "Rotation et inclinaison", "Luminosit\xC3\xA9 et fond"},
-                             {"Gauche / droite", "Taille", "Rotation", "Luminosit\xC3\xA9"},
-                             {"Hauteur", "Distance", "Inclinaison", "Fond sombre"},
-                             "Ctrl + fl\xC3\xA8""ches : r\xC3\xA9gler",
-                             "page suivante",
-                             "fermer"};
-    static const Texts it = {"Regolazione",
-                             {"Posizione", "Distanza e dimensione", "Rotazione e inclinazione", "Luminosit\xC3\xA0 e sfondo"},
-                             {"Sinistra / destra", "Dimensione", "Rotazione", "Luminosit\xC3\xA0"},
-                             {"Altezza", "Distanza", "Inclinazione", "Sfondo scuro"},
-                             "Ctrl + frecce: regolare",
-                             "pagina successiva",
-                             "chiudere"};
-    static const Texts en = {"Adjust",
-                             {"Position", "Distance and size", "Rotation and tilt", "Brightness and background"},
-                             {"Left / right", "Size", "Rotation", "Brightness"},
-                             {"Height", "Distance", "Tilt", "Dark background"},
-                             "Ctrl + arrows: adjust",
-                             "next page",
-                             "close"};
-    std::vector<std::string> lines;
-    if (page < 1 || page > kMenuPages) return lines;
+    static const Texts fr = {{"Position", "Affichage"},
+                             {"Gauche / droite", "Hauteur", "Distance", "Rotation", "Inclinaison", "Taille", "Luminosit\xC3\xA9", "Fond sombre"},
+                             "onglet", "options", "choisir", "modifier", "fermer"};
+    static const Texts it = {{"Posizione", "Aspetto"},
+                             {"Sinistra / destra", "Altezza", "Distanza", "Rotazione", "Inclinazione", "Dimensione", "Luminosit\xC3\xA0",
+                              "Sfondo scuro"},
+                             "scheda", "opzioni", "scegliere", "modificare", "chiudere"};
+    static const Texts en = {{"Position", "Display"},
+                             {"Left / right", "Height", "Distance", "Rotation", "Tilt", "Size", "Brightness", "Dark background"},
+                             "tab", "options", "choose", "change", "close"};
     const Texts& t = lang == "fr" ? fr : lang == "it" ? it : en;
-    const int i = page - 1;
     const std::string cm = " cm", deg = "\xC2\xB0", pct = " %";
-    std::string h, v;
-    switch (page) {
-    case 1:
-        h = fmtDouble(pos.xCm) + cm;
-        v = fmtDouble(pos.yCm) + cm;
-        break;
-    case 2:
-        h = std::to_string(cfg.sizePercent) + pct;
-        v = fmtDouble(pos.distCm) + cm;
-        break;
-    case 3:
-        h = fmtDouble(pos.yawDeg) + deg;
-        v = fmtDouble(pos.pitchDeg) + deg;
-        break;
-    default:
-        h = std::to_string(cfg.brightness) + pct;
-        v = std::to_string(cfg.bgOpacity) + pct;
-        break;
-    }
-    // U+2013 en dash, U+2190..2193 arrows, U+00B7 middle dot
-    lines.push_back(std::string(t.menu) + " " + std::to_string(page) + "/" + std::to_string(kMenuPages) + " \xE2\x80\x93 " + t.titles[i]);
-    lines.push_back(std::string("\xE2\x86\x90 \xE2\x86\x92   ") + t.horiz[i] + " : " + h);
-    lines.push_back(std::string("\xE2\x86\x91 \xE2\x86\x93   ") + t.vert[i] + " : " + v);
+    const std::string values[kMenuItems] = {fmtDouble(pos.xCm) + cm,           fmtDouble(pos.yCm) + cm,
+                                            fmtDouble(pos.distCm) + cm,        fmtDouble(pos.yawDeg) + deg,
+                                            fmtDouble(pos.pitchDeg) + deg,     std::to_string(cfg.sizePercent) + pct,
+                                            std::to_string(cfg.brightness) + pct, std::to_string(cfg.bgOpacity) + pct};
+    MenuText out;
+    for (const char* name : t.tabs) out.tabs.push_back(name);
+    const int tab = clampInt(state.tab, 0, kMenuTabs - 1);
+    for (int i = kTabFirst[tab]; i < kTabFirst[tab + 1]; i++) out.items.emplace_back(t.names[i], values[i]);
     std::string key = formatHotkey(cfg.keyMenu);
     for (size_t at = 0; (at = key.find('+', at)) != std::string::npos; at += 3) key.replace(at, 1, " + ");
-    lines.push_back(std::string(t.adjust) + "  \xC2\xB7  " + key + " : " + (page == kMenuPages ? t.close : t.next));
-    return lines;
+    // U+2190..2193 arrows, U+00B7 middle dot
+    const std::string dot = "  \xC2\xB7  ", leftRight = "Ctrl + \xE2\x86\x90 \xE2\x86\x92 : ";
+    if (state.row == 0)
+        out.help = leftRight + t.tab + dot + "Ctrl + \xE2\x86\x93 : " + t.options + dot + key + " : " + t.close;
+    else
+        out.help = std::string("Ctrl + \xE2\x86\x91 \xE2\x86\x93 : ") + t.choose + dot + leftRight + t.change + dot + key + " : " + t.close;
+    return out;
 }
 
 // ---------------------------------------------------------------------------------------------

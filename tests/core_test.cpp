@@ -431,65 +431,120 @@ static void testMenu() {
     CHECK(key.poll(true, 60000) <= 103); // a long freeze does not make the value run away
     CHECK_EQ(key.poll(true, 60010), 0);
 
+    // The menu opens on its row of tabs. Ctrl+Left/Right go from one tab to the other...
+    MenuState menu;
+    CHECK_EQ(menuItem(menu), -1);
+    CHECK_EQ(menuTabSize(0), 5);
+    CHECK_EQ(menuTabSize(1), 3);
+    CHECK_EQ(menuTabSize(2), 0);
+    menuMoveTab(menu, 1);
+    CHECK_EQ(menu.tab, 1);
+    menuMoveTab(menu, 1); // round
+    CHECK_EQ(menu.tab, 0);
+    menuMoveTab(menu, -1);
+    CHECK_EQ(menu.tab, 1);
+    menuMoveTab(menu, -1);
+    CHECK_EQ(menu.tab, 0);
+    // ...Ctrl+Down goes down into the options of the tab, Ctrl+Up back up.
+    menuMoveRow(menu, 1);
+    CHECK_EQ(menu.row, 1);
+    CHECK_EQ(menuItem(menu), 0); // left / right
+    menuMoveTab(menu, 1);        // on an option, left/right do not change the tab
+    CHECK_EQ(menu.tab, 0);
+    menuMoveRow(menu, 4);
+    CHECK_EQ(menuItem(menu), 4); // tilt, the last option of the first tab
+    menuMoveRow(menu, 1);        // down from the last option: back on the tabs
+    CHECK_EQ(menu.row, 0);
+    menuMoveRow(menu, -1);       // up from the tabs: the last option
+    CHECK_EQ(menuItem(menu), 4);
+    menuMoveRow(menu, -5);
+    CHECK_EQ(menu.row, 0);
+    menuMoveTab(menu, 1);
+    menuMoveRow(menu, 1);
+    CHECK_EQ(menuItem(menu), 5); // size, the first option of the second tab
+    menuMoveRow(menu, 2);
+    CHECK_EQ(menuItem(menu), 7); // background
+    menuMoveRow(menu, 1);
+    CHECK_EQ(menu.row, 0);
+    menuMoveRow(menu, 0);
+    CHECK_EQ(menu.row, 0);
+
+    // Ctrl+Right raises the value of the selected option, Ctrl+Left lowers it.
     Config cfg;
     Position pos;
-    // Page 1: left/right and height, half a centimetre per step.
-    CHECK_EQ(adjustFromMenu(1, 3, -2, pos, cfg), static_cast<int>(kMenuPosition));
+    CHECK_EQ(adjustFromMenu(0, 3, pos, cfg), static_cast<int>(kMenuPosition)); // left / right, half a centimetre per step
     CHECK_NEAR(pos.xCm, 1.5, 1e-9);
+    CHECK_EQ(adjustFromMenu(1, -2, pos, cfg), static_cast<int>(kMenuPosition)); // height
     CHECK_NEAR(pos.yCm, -51.0, 1e-9);
-    CHECK_NEAR(pos.distCm, 70.0, 1e-9);
-    CHECK_EQ(adjustFromMenu(1, 0, 0, pos, cfg), static_cast<int>(kMenuNothing));
-    // Page 2: up = farther, right = bigger characters.
-    CHECK_EQ(adjustFromMenu(2, 5, 4, pos, cfg), static_cast<int>(kMenuPosition | kMenuLook));
+    CHECK_EQ(adjustFromMenu(1, 0, pos, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustFromMenu(2, 4, pos, cfg), static_cast<int>(kMenuPosition)); // distance
     CHECK_NEAR(pos.distCm, 72.0, 1e-9);
-    CHECK_EQ(cfg.sizePercent, 45);
-    CHECK_EQ(adjustFromMenu(2, 0, -1000, pos, cfg), static_cast<int>(kMenuPosition));
+    CHECK_EQ(adjustFromMenu(2, -1000, pos, cfg), static_cast<int>(kMenuPosition));
     CHECK_NEAR(pos.distCm, 20.0, 1e-9); // never against the face
-    CHECK_EQ(adjustFromMenu(2, 0, -1, pos, cfg), static_cast<int>(kMenuNothing)); // already at the limit
-    // Page 3: left turns it to the left (+), up turns its face upwards (-).
-    CHECK_EQ(adjustFromMenu(3, -4, 2, pos, cfg), static_cast<int>(kMenuPosition));
+    CHECK_EQ(adjustFromMenu(2, -1, pos, cfg), static_cast<int>(kMenuNothing)); // already at the limit
+    CHECK_EQ(adjustFromMenu(3, 4, pos, cfg), static_cast<int>(kMenuPosition)); // rotation
     CHECK_NEAR(pos.yawDeg, 2.0, 1e-9);
+    CHECK_EQ(adjustFromMenu(4, -2, pos, cfg), static_cast<int>(kMenuPosition)); // tilt
     CHECK_NEAR(pos.pitchDeg, -25.0, 1e-9);
-    adjustFromMenu(3, 0, 1000, pos, cfg);
+    adjustFromMenu(4, -1000, pos, cfg);
     CHECK_NEAR(pos.pitchDeg, -90.0, 1e-9);
-    // Page 4: brightness and background.
-    CHECK_EQ(adjustFromMenu(4, -30, 10, pos, cfg), static_cast<int>(kMenuLook));
+    CHECK_NEAR(pos.xCm, 1.5, 1e-9); // the other values are left alone
+    CHECK_EQ(adjustFromMenu(5, 5, pos, cfg), static_cast<int>(kMenuLook)); // size
+    CHECK_EQ(cfg.sizePercent, 45);
+    CHECK_EQ(adjustFromMenu(6, -30, pos, cfg), static_cast<int>(kMenuLook)); // brightness
     CHECK_EQ(cfg.brightness, 70);
-    CHECK_EQ(cfg.bgOpacity, 70);
-    adjustFromMenu(4, -1000, 1000, pos, cfg);
+    CHECK_EQ(adjustFromMenu(6, -1000, pos, cfg), static_cast<int>(kMenuLook));
     CHECK_EQ(cfg.brightness, 10);
+    CHECK_EQ(adjustFromMenu(7, 10, pos, cfg), static_cast<int>(kMenuLook)); // background
+    CHECK_EQ(cfg.bgOpacity, 70);
+    adjustFromMenu(7, 1000, pos, cfg);
     CHECK_EQ(cfg.bgOpacity, 100);
-    CHECK_EQ(adjustFromMenu(0, 5, 5, pos, cfg), static_cast<int>(kMenuNothing));
-    CHECK_EQ(adjustFromMenu(5, 5, 5, pos, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustFromMenu(-1, 5, pos, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustFromMenu(kMenuItems, 5, pos, cfg), static_cast<int>(kMenuNothing));
 
     // What the menu shows.
     Config shown;
     Position at;
     at.xCm = -12.5;
-    CHECK(menuLines("fr", 0, at, shown).empty());
-    CHECK(menuLines("fr", kMenuPages + 1, at, shown).empty());
-    std::vector<std::string> lines = menuLines("fr", 1, at, shown);
-    CHECK_EQ(lines.size(), static_cast<size_t>(4));
-    CHECK_EQ(lines[0], std::string("R\xC3\xA9glage 1/4 \xE2\x80\x93 Position"));
-    CHECK(lines[1].find("Gauche / droite : -12.5 cm") != std::string::npos);
-    CHECK(lines[2].find("Hauteur : -50.0 cm") != std::string::npos);
-    CHECK(lines[3].find("Ctrl + P : page suivante") != std::string::npos);
-    lines = menuLines("fr", 4, at, shown);
-    CHECK(lines[1].find("Luminosit\xC3\xA9 : 100 %") != std::string::npos);
-    CHECK(lines[2].find("Fond sombre : 60 %") != std::string::npos);
-    CHECK(lines[3].find("Ctrl + P : fermer") != std::string::npos);
-    lines = menuLines("en", 2, at, shown);
-    CHECK(lines[1].find("Size : 40 %") != std::string::npos);
-    CHECK(lines[2].find("Distance : 70.0 cm") != std::string::npos);
-    lines = menuLines("it", 3, at, shown);
-    CHECK(lines[2].find("Inclinazione : -24.0\xC2\xB0") != std::string::npos);
+    MenuState where;
+    MenuText text = menuText("fr", where, at, shown);
+    CHECK_EQ(text.tabs.size(), static_cast<size_t>(kMenuTabs));
+    CHECK_EQ(text.tabs[0], std::string("Position"));
+    CHECK_EQ(text.tabs[1], std::string("Affichage"));
+    CHECK_EQ(text.items.size(), static_cast<size_t>(5));
+    CHECK_EQ(text.items[0].first, std::string("Gauche / droite"));
+    CHECK_EQ(text.items[0].second, std::string("-12.5 cm"));
+    CHECK_EQ(text.items[1].second, std::string("-50.0 cm"));
+    CHECK_EQ(text.items[2].second, std::string("70.0 cm"));
+    CHECK_EQ(text.items[3].second, std::string("0.0\xC2\xB0"));
+    CHECK_EQ(text.items[4].first, std::string("Inclinaison"));
+    CHECK_EQ(text.items[4].second, std::string("-24.0\xC2\xB0"));
+    // On the tabs, the help says how to change tab and go down; on an option, how to choose and change.
+    CHECK(text.help.find(" : onglet") != std::string::npos);
+    CHECK(text.help.find(" : options") != std::string::npos);
+    CHECK(text.help.find("Ctrl + P : fermer") != std::string::npos);
+    where.row = 2;
+    text = menuText("fr", where, at, shown);
+    CHECK(text.help.find(" : choisir") != std::string::npos);
+    CHECK(text.help.find(" : modifier") != std::string::npos);
+    CHECK(text.help.find("Ctrl + P : fermer") != std::string::npos);
+    where.tab = 1;
+    text = menuText("fr", where, at, shown);
+    CHECK_EQ(text.items.size(), static_cast<size_t>(3));
+    CHECK_EQ(text.items[0].second, std::string("40 %"));
+    CHECK_EQ(text.items[1].first, std::string("Luminosit\xC3\xA9"));
+    CHECK_EQ(text.items[1].second, std::string("100 %"));
+    CHECK_EQ(text.items[2].second, std::string("60 %"));
+    CHECK_EQ(menuText("en", where, at, shown).items[0].first, std::string("Size"));
+    CHECK_EQ(menuText("it", MenuState(), at, shown).items[1].first, std::string("Altezza"));
+    CHECK_EQ(menuText("de", where, at, shown).tabs[1], std::string("Display")); // unknown language: English
     // The key shown is the one chosen in the settings program.
     Ini ini;
     ini.parse("[general]\ntouche_reglage=Ctrl+Alt+M\n");
     Config other;
     other.load(ini);
     CHECK(other.keyMenu == (Hotkey{true, true, false, 'M'}));
-    CHECK(menuLines("fr", 1, at, other)[3].find("Ctrl + Alt + M : page suivante") != std::string::npos);
+    CHECK(menuText("fr", where, at, other).help.find("Ctrl + Alt + M : fermer") != std::string::npos);
     CHECK(Config().keyMenu == (Hotkey{true, false, false, 'P'}));
     Ini saved;
     Config().store(saved);

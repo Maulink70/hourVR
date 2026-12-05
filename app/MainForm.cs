@@ -725,8 +725,9 @@ namespace HourVR
                                   + "Quand elle sonne, un message rouge passe devant tes yeux, où que tu regardes. "
                                   + toggle + " l'arrête ; sinon elle s'arrête seule après la durée choisie.";
                 string menu = keyMenu.Hotkey.Length == 0 ? "la touche choisie" : keyMenu.Hotkey.Replace("+", " + ");
-                lblPlaceHelp.Text = "Tout se règle aussi dans le jeu, casque sur la tête : " + menu + " ouvre le menu, "
-                                  + "Ctrl + flèches change les valeurs, " + menu + " passe à la page suivante puis ferme. "
+                lblPlaceHelp.Text = "Tout se règle aussi dans le jeu, casque sur la tête : " + menu + " ouvre le menu. "
+                                  + "Ctrl + gauche / droite change d'onglet, Ctrl + bas descend dans les options, "
+                                  + "Ctrl + gauche / droite change la valeur, " + menu + " ferme. "
                                   + place + " pose l'heure là où tu regardes.\r\n"
                                   + "La position est gardée pour ce jeu et retrouvée à son prochain lancement "
                                   + "(sinon celle de « Tous les jeux »). Les distances se comptent depuis ta tête.";

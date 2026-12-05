@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hourvr {
@@ -36,11 +37,21 @@ struct PanelContent {
 
 const int kPanelWidth = 1024, kPanelHeight = 512;
 const int kBannerWidth = 1024, kBannerHeight = 256;
-const int kMenuWidth = 1024, kMenuHeight = 384;
+const int kMenuWidth = 1024, kMenuHeight = 512;
+
+// The adjustment menu: the row of tabs, the options of the tab shown with their values, a help line.
+struct MenuView {
+    std::vector<std::wstring> tabs;
+    int tab = 0;
+    std::vector<std::pair<std::wstring, std::wstring>> items;
+    int row = 0; // 0: the row of tabs is selected; 1 and more: an option
+    std::wstring help;
+
+    bool operator==(const MenuView& o) const { return tabs == o.tabs && tab == o.tab && items == o.items && row == o.row && help == o.help; }
+};
 
 bool renderPanel(const PanelContent& content, const PixelFormat& fmt, Bitmap& out);
 bool renderBanner(const std::wstring& text, const std::wstring& font, const PixelFormat& fmt, Bitmap& out);
-// The adjustment menu: a title, the two values of the page, a help line (see menuLines).
-bool renderMenu(const std::vector<std::wstring>& lines, const PixelFormat& fmt, Bitmap& out);
+bool renderMenu(const MenuView& menu, const PixelFormat& fmt, Bitmap& out);
 
 } // namespace hourvr
