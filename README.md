@@ -56,11 +56,15 @@ Onglet **Affichage** :
 
 ### Régler sans enlever le casque
 
-**Ctrl + −** (pavé numérique) affiche un petit menu en haut de la vue. Il s'ouvre sur ses trois onglets :
+**Ctrl + −** (pavé numérique) affiche un petit menu en haut de la vue. Il s'ouvre sur ses quatre onglets :
 
 - **Position** : centrer devant moi, gauche / droite, hauteur, distance, rotation, inclinaison ;
 - **Affichage** : taille, luminosité, fond sombre ;
-- **Commandes** : bouton de centrage (volant, manette…), délai de fermeture du menu.
+- **Commandes** : bouton de centrage (volant, manette…), délai de fermeture du menu ;
+- **Alarme** : régler ou créer une alarme sans enlever le casque. Première ligne : laquelle
+  des trois alarmes ; puis active ou non, heure, minutes, tous les jours. Dernière ligne,
+  **Sonner dans** : chaque appui sur **Ctrl + →** ajoute 5 minutes (l'alarme sonne alors une
+  seule fois), **Ctrl + ←** en retire. Le message de l'alarme s'écrit dans le programme.
 
 **Ctrl + ← / →** passe d'un onglet à l'autre. **Ctrl + ↓** descend dans les options de
 l'onglet ; sur une option, **Ctrl + ← / →** change sa valeur (garder la touche enfoncée va
@@ -108,7 +112,7 @@ elle est pile en face.
   tes yeux. Deux commandes à mettre sur une touche ou un bouton : **Arrêter l'alarme** et
   **Répéter l'alarme** (elle se tait et sonne à nouveau après le délai choisi, 1 à
   60 minutes). « Arrêter » pendant ce délai annule la répétition. Les alarmes sonnent
-  pendant qu'un jeu tourne.
+  pendant qu'un jeu tourne, et se règlent aussi dans le jeu (menu, onglet Alarme).
 - **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu ; **Copier
   vers…** recopie la position affichée vers d'autres jeux ; touche « centrer », touches du
   menu en jeu et de « poser ici ».

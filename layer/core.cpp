@@ -741,7 +741,17 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
 // Adjustment menu
 // ---------------------------------------------------------------------------------------------
 namespace {
-const int kTabFirst[kMenuTabs + 1] = {kItemCenter, kItemSize, kItemCenterButton, kMenuItems}; // first option of each tab
+const int kTabFirst[kMenuTabs + 1] = {kItemCenter, kItemSize, kItemCenterButton, kItemAlarmIndex, kMenuItems}; // first option of each tab
+// When the alarm rings next: today at its time, or tomorrow when that is past.
+int64_t alarmTarget(const AlarmSetting& alarm, int64_t now) {
+    WallTime t = fromSeconds(now);
+    t.hour = alarm.hour;
+    t.minute = alarm.minute;
+    t.second = 0;
+    int64_t at = toSeconds(t);
+    if (at <= now) at += 86400;
+    return at;
+}
 int wrap(int v, int n) {
     v %= n;
     return v < 0 ? v + n : v;
@@ -809,7 +819,56 @@ int adjustFromMenu(int item, int steps, Position& pos, Config& cfg) {
     return changed;
 }
 
-MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg, int secondsLeft) {
+int alarmMinutesLeft(const AlarmSetting& alarm, int64_t now) {
+    if (!alarm.enabled) return 0;
+    return static_cast<int>((alarmTarget(alarm, now) - now + 59) / 60);
+}
+
+int adjustAlarmFromMenu(int item, int steps, int taps, MenuState& state, Config& cfg, int64_t now) {
+    state.alarm = clampInt(state.alarm, 0, kAlarmCount - 1);
+    AlarmSetting& alarm = cfg.alarms[state.alarm];
+    const AlarmSetting before = alarm;
+    switch (item) {
+    case kItemAlarmIndex:
+        state.alarm = wrap(state.alarm + taps, kAlarmCount);
+        return kMenuNothing;
+    case kItemAlarmEnabled:
+        if (taps % 2 != 0) alarm.enabled = !alarm.enabled;
+        break;
+    case kItemAlarmHour:
+        alarm.hour = wrap(alarm.hour + steps, 24);
+        break;
+    case kItemAlarmMinute:
+        alarm.minute = wrap(alarm.minute + steps, 60);
+        break;
+    case kItemAlarmDaily:
+        if (taps % 2 != 0) alarm.repeat = !alarm.repeat;
+        break;
+    case kItemAlarmIn: {
+        if (steps == 0) break;
+        // From the time it would ring at (or from now, on the minute, when it is off), 5 minutes per step.
+        const int64_t from = alarm.enabled ? alarmTarget(alarm, now) : (now + 59) / 60 * 60;
+        const int64_t at = std::min<int64_t>(from + static_cast<int64_t>(steps) * 300, now + 12 * 3600);
+        if (at <= now) {
+            alarm.enabled = false; // back to nothing
+        } else {
+            const WallTime t = fromSeconds(at);
+            alarm.hour = t.hour;
+            alarm.minute = t.minute;
+            alarm.enabled = true;
+            alarm.repeat = false; // once
+        }
+        break;
+    }
+    default:
+        return kMenuNothing;
+    }
+    const bool changed = alarm.enabled != before.enabled || alarm.hour != before.hour || alarm.minute != before.minute ||
+                         alarm.repeat != before.repeat;
+    return changed ? kMenuAlarm : kMenuNothing;
+}
+
+MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg, int secondsLeft, int64_t now) {
     struct Texts {
         const char* tabs[kMenuTabs];
         const char* names[kMenuItems];
@@ -825,22 +884,27 @@ MenuText menuText(const std::string& lang, const MenuState& state, const Positio
         const char* button; // "button 12"
         const char* pick;   // what right does on the controller button
         const char* clear;  // what left does there
+        const char* yes;
+        const char* no;
     };
-    static const Texts fr = {{"Position", "Affichage", "Commandes"},
+    static const Texts fr = {{"Position", "Affichage", "Commandes", "Alarme"},
                              {"Centrer devant moi", "Gauche / droite", "Hauteur", "Distance", "Rotation", "Inclinaison", "Taille",
-                              "Luminosit\xC3\xA9", "Fond sombre", "Bouton de centrage", "Fermeture du menu"},
+                              "Luminosit\xC3\xA9", "Fond sombre", "Bouton de centrage", "Fermeture du menu", "Alarme", "Active", "Heure",
+                              "Minutes", "Tous les jours", "Sonner dans"},
                              "onglet", "options", "choisir", "modifier", "fermer", "Fermeture dans", "centrer",
-                             "aucun", "appuie sur le bouton\xE2\x80\xA6", "bouton", "choisir un bouton", "aucun"};
-    static const Texts it = {{"Posizione", "Aspetto", "Comandi"},
+                             "aucun", "appuie sur le bouton\xE2\x80\xA6", "bouton", "choisir un bouton", "aucun", "oui", "non"};
+    static const Texts it = {{"Posizione", "Aspetto", "Comandi", "Sveglia"},
                              {"Centrare davanti a me", "Sinistra / destra", "Altezza", "Distanza", "Rotazione", "Inclinazione", "Dimensione",
-                              "Luminosit\xC3\xA0", "Sfondo scuro", "Pulsante per centrare", "Chiusura del menu"},
+                              "Luminosit\xC3\xA0", "Sfondo scuro", "Pulsante per centrare", "Chiusura del menu", "Sveglia", "Attiva", "Ora",
+                              "Minuti", "Ogni giorno", "Suonare tra"},
                              "scheda", "opzioni", "scegliere", "modificare", "chiudere", "Chiusura tra", "centrare",
-                             "nessuno", "premi il pulsante\xE2\x80\xA6", "pulsante", "scegliere un pulsante", "nessuno"};
-    static const Texts en = {{"Position", "Display", "Controls"},
+                             "nessuno", "premi il pulsante\xE2\x80\xA6", "pulsante", "scegliere un pulsante", "nessuno", "s\xC3\xAC", "no"};
+    static const Texts en = {{"Position", "Display", "Controls", "Alarm"},
                              {"Centre in front of me", "Left / right", "Height", "Distance", "Rotation", "Tilt", "Size", "Brightness",
-                              "Dark background", "Centring button", "Menu closes after"},
+                              "Dark background", "Centring button", "Menu closes after", "Alarm", "On", "Hour", "Minutes", "Every day",
+                              "Ring in"},
                              "tab", "options", "choose", "change", "close", "Closes in", "centre",
-                             "none", "press the button\xE2\x80\xA6", "button", "choose a button", "none"};
+                             "none", "press the button\xE2\x80\xA6", "button", "choose a button", "none", "yes", "no"};
     const Texts& t = lang == "fr" ? fr : lang == "it" ? it : en;
     const std::string cm = " cm", deg = "\xC2\xB0", pct = " %";
     // The controller button: its number as Windows shows it (from 1), then the device, shortened.
@@ -860,12 +924,23 @@ MenuText menuText(const std::string& lang, const MenuState& state, const Positio
         buttonText = formatHotkey(cfg.keyCenter);
         for (size_t at = 0; (at = buttonText.find('+', at)) != std::string::npos; at += 3) buttonText.replace(at, 1, " + ");
     }
+    // The alarm shown in the tab "alarm".
+    const int alarmIndex = clampInt(state.alarm, 0, kAlarmCount - 1);
+    const AlarmSetting& alarm = cfg.alarms[alarmIndex];
+    char hourText[16], minuteText[16];
+    std::snprintf(hourText, sizeof(hourText), "%02d h", alarm.hour);
+    std::snprintf(minuteText, sizeof(minuteText), "%02d", alarm.minute);
+    const int minutesLeft = alarmMinutesLeft(alarm, now);
     const std::string values[kMenuItems] = {"\xE2\x86\x90 \xE2\x86\x92", // the action: the two arrows
                                             fmtDouble(pos.xCm) + cm,           fmtDouble(pos.yCm) + cm,
                                             fmtDouble(pos.distCm) + cm,        fmtDouble(pos.yawDeg) + deg,
                                             fmtDouble(pos.pitchDeg) + deg,     std::to_string(cfg.sizePercent) + pct,
                                             std::to_string(cfg.brightness) + pct, std::to_string(cfg.bgOpacity) + pct,
-                                            buttonText,                        std::to_string(cfg.menuCloseSeconds) + " s"};
+                                            buttonText,                        std::to_string(cfg.menuCloseSeconds) + " s",
+                                            std::to_string(alarmIndex + 1) + " / " + std::to_string(kAlarmCount),
+                                            alarm.enabled ? t.yes : t.no,     hourText,
+                                            minuteText,                        alarm.repeat ? t.yes : t.no,
+                                            minutesLeft > 0 ? std::to_string(minutesLeft) + " min" : "\xE2\x80\x94"};
     MenuText out;
     for (const char* name : t.tabs) out.tabs.push_back(name);
     const int tab = clampInt(state.tab, 0, kMenuTabs - 1);

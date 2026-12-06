@@ -246,7 +246,7 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
 // Ctrl+Left/Right go from one tab to the other. Ctrl+Down goes down into the options of the
 // tab, Ctrl+Up back up; on an option, Ctrl+Left/Right change its value.
 // ---------------------------------------------------------------------------------------------
-// Options of the tabs "position", "display" and "controls", in this order.
+// Options of the tabs "position", "display", "controls" and "alarm", in this order.
 enum MenuItemId {
     kItemCenter = 0, // an action, not a value: puts the clock straight in front of the player
     kItemX,
@@ -259,13 +259,20 @@ enum MenuItemId {
     kItemBackground,
     kItemCenterButton, // the controller button that recentres: right = choose it by pressing it, left = none
     kItemMenuClose,    // seconds before the menu closes by itself
+    kItemAlarmIndex,   // which of the alarms the lines below show and change
+    kItemAlarmEnabled,
+    kItemAlarmHour,
+    kItemAlarmMinute,
+    kItemAlarmDaily,
+    kItemAlarmIn,      // "ring in": the alarm rings once, so many minutes from now (5 by 5)
     kMenuItems
 };
-const int kMenuTabs = 3;
+const int kMenuTabs = 4;
 struct MenuState {
     int tab = 0;
     int row = 0; // 0: the row of tabs; 1 and more: an option of the tab
     bool learning = false; // waiting for the controller button to be pressed
+    int alarm = 0; // the alarm shown in the tab "alarm" (0 = the first)
 };
 int menuTabSize(int tab);
 // Ctrl+Down (+) / Ctrl+Up (-): goes round, through the row of tabs.
@@ -274,17 +281,24 @@ void menuMoveRow(MenuState& state, int steps);
 void menuMoveTab(MenuState& state, int steps);
 // The option selected, or -1 on the row of tabs.
 int menuItem(const MenuState& state);
-enum MenuChange { kMenuNothing = 0, kMenuPosition = 1, kMenuLook = 2 };
+enum MenuChange { kMenuNothing = 0, kMenuPosition = 1, kMenuLook = 2, kMenuAlarm = 4 };
 // Changes an option: right (+) raises the value, left (-) lowers it. Returns what changed.
 int adjustFromMenu(int item, int steps, Position& pos, Config& cfg);
+// The same for the options of the tab "alarm". "steps" counts a key held down (hour, minutes,
+// "ring in"); "taps" counts each press once (which alarm, on / off, every day). "now": local seconds.
+// Returns kMenuAlarm when a setting of an alarm changed.
+int adjustAlarmFromMenu(int item, int steps, int taps, MenuState& state, Config& cfg, int64_t now);
+// Minutes until the alarm rings (rounded up), 0 when it is off.
+int alarmMinutesLeft(const AlarmSetting& alarm, int64_t now);
 struct MenuText {
     std::vector<std::string> tabs;
     std::vector<std::pair<std::string, std::string>> items; // options of the tab shown: name, value
     std::string help;
     std::string countdown; // "closes in 12 s"
 };
-// "secondsLeft": what remains before the menu closes by itself.
-MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg, int secondsLeft);
+// "secondsLeft": what remains before the menu closes by itself. "now": local seconds, for "ring in".
+MenuText menuText(const std::string& lang, const MenuState& state, const Position& pos, const Config& cfg, int secondsLeft,
+                  int64_t now = 0);
 
 // ---------------------------------------------------------------------------------------------
 // Pose math (OpenXR conventions: right-handed, +Y up, -Z forward)

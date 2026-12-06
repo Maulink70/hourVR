@@ -1479,6 +1479,58 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         api.setPad(nullptr, nullptr, -1);
     }
 
+    // 8d. The alarms set from the menu in the headset: its fourth tab.
+    std::printf("- alarms set in the headset\n");
+    {
+        const int ctrlMinus[] = {0x11, 0x6D}, ctrlUp[] = {0x11, 0x26}, ctrlRight[] = {0x11, 0x27}, ctrlDown[] = {0x11, 0x28};
+        auto inView = [&] { return findQuad(mock, mock.spaceView) != nullptr; };
+        change([](hourvr::Ini& ini) { ini.set("general", "menu_fermeture_s", "20"); });
+        CHECK(!inView());
+        CHECK(readIni().get("alarme:2", "active") == "0" && readIni().get("alarme:2", "heure") == "21:52");
+        // The menu opens where it was left: on the tabs, at the third one. Right: the tab of the alarms.
+        pressKeys(ctrlMinus);
+        CHECK(pump(api, mock, inView));
+        pressKeys(ctrlRight);
+        pressKeys(ctrlDown);  // which alarm: the first
+        pressKeys(ctrlRight); // the second
+        Sleep(200);
+        submitFrame(api, mock);
+        submitFrame(api, mock);
+        if (const auto* m = findQuad(mock, mock.spaceView)) REQUIRE(capture(mock, *m, prefix + L"13_menu_alarme.png", shot));
+        // Last line, "ring in": one press to the right = in five minutes, once. It is 21:59.
+        for (int i = 0; i < 5; i++) pressKeys(ctrlDown);
+        pressKeys(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("alarme:2", "active") == "1" && readIni().get("alarme:2", "heure") == "22:04"; }));
+        CHECK(readIni().get("alarme:2", "repeter", "0") == "0");
+        CHECK(readIni().get("alarme:2", "message") == "Deux"); // written in the settings program: kept
+        CHECK(readIni().get("alarme", "active") == "0" && readIni().get("alarme:3", "active") == "0");
+        // Two lines up, the minutes: one more. Two lines up again: on / off.
+        pressKeys(ctrlUp);
+        pressKeys(ctrlUp);
+        pressKeys(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("alarme:2", "heure") == "22:05"; }));
+        pressKeys(ctrlUp);
+        pressKeys(ctrlUp);
+        pressKeys(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("alarme:2", "active") == "0"; }));
+        pressKeys(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("alarme:2", "active") == "1"; }));
+        CHECK(readIni().get("alarme:2", "heure") == "22:05");
+        // Menu closed; the alarm rings at the time chosen in the headset, and the show/hide key stops it.
+        pressKeys(ctrlMinus);
+        CHECK(pump(api, mock, [&] { return !inView(); }));
+        api.setTime("2026-12-05 22:04:00");
+        Sleep(300);
+        submitFrame(api, mock);
+        CHECK(!inView());
+        api.setTime("2026-12-05 22:05:00");
+        CHECK(pump(api, mock, inView));
+        CHECK(pump(api, mock, [&] { return readIni().get("alarme:2", "active") == "0"; })); // it rang once
+        pressKeys(toggleKey);
+        CHECK(pump(api, mock, [&] { return !inView(); }));
+        CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
+    }
+
     // 9. A runtime that refuses our layers still gets the game's frame.
     std::printf("- refused layers\n");
     mock.refuseQuads = true;

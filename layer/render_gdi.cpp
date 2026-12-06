@@ -262,7 +262,7 @@ bool renderBanner(const std::wstring& text, const std::wstring& font, const Pixe
 
 bool renderMenu(const MenuView& menu, const PixelFormat& fmt, Bitmap& out) {
     std::vector<Line> lines;
-    Line tabs{L"", 46, 74, 0xFFB000, FW_BOLD};
+    Line tabs{L"", 40, 74, 0xFFB000, FW_BOLD}; // four tabs side by side
     tabs.tabs = menu.tabs;
     tabs.activeTab = menu.tab;
     tabs.selected = menu.row == 0;

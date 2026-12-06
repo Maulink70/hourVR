@@ -604,7 +604,7 @@ void Overlay::workerMain() {
     bool menuOpen = false, menuDrawn = false;
     MenuState menu; // the tab and the line selected; kept while the game runs
     Clock::time_point menuTouched{}, lastEdit{};
-    bool unsavedPos = false, unsavedLook = false, unsavedButton = false, menuOpening = false;
+    bool unsavedPos = false, unsavedLook = false, unsavedButton = false, unsavedAlarm = false, menuOpening = false;
     // The controller buttons of the commands, and the choice of the one that recentres from the
     // menu ("press the button").
     PadTrigger padToggle, padPlace, padMenu, padCenter, padStop, padSnooze;
@@ -640,7 +640,18 @@ void Overlay::workerMain() {
                 ini.set("general", "touche_centrer", formatHotkey(cfg.keyCenter));
             }
         }
-        unsavedPos = unsavedLook = unsavedButton = false;
+        if (unsavedAlarm) {
+            // The alarms as set in the menu; their messages are written in the settings program only.
+            for (int i = 0; i < kAlarmCount; i++) {
+                const std::string sec = alarmSection(i);
+                char hm[16];
+                std::snprintf(hm, sizeof(hm), "%02d:%02d", cfg.alarms[i].hour, cfg.alarms[i].minute);
+                ini.set(sec, "active", cfg.alarms[i].enabled ? "1" : "0");
+                ini.set(sec, "heure", hm);
+                ini.set(sec, "repeter", cfg.alarms[i].repeat ? "1" : "0");
+            }
+        }
+        unsavedPos = unsavedLook = unsavedButton = unsavedAlarm = false;
         change(ini);
         if (!writeFileAtomic(path, ini.serialize())) logf("could not save %s", narrow(path).c_str());
         cfg.load(ini);
@@ -672,7 +683,7 @@ void Overlay::workerMain() {
             lastCheck = tick;
             const uint64_t s = fileStamp(path);
             // Values changed in the menu and not saved yet are not overwritten: the file is read when they are.
-            if (s != stamp && !unsavedPos && !unsavedLook) {
+            if (s != stamp && !unsavedPos && !unsavedLook && !unsavedAlarm) {
                 stamp = s;
                 Ini ini;
                 std::string text;
@@ -781,6 +792,10 @@ void Overlay::workerMain() {
             }
             if (changed & kMenuLook) unsavedLook = true;
             if (changed != kMenuNothing) lastEdit = tick;
+            if (adjustAlarmFromMenu(menuItem(menu), req.menuSteps, req.menuTaps, menu, cfg, now) & kMenuAlarm) {
+                unsavedAlarm = true; // applied at once (see the alarms below), saved a moment later
+                lastEdit = tick;
+            }
             if (menuItem(menu) == kItemCenterButton && req.menuMove == 0) {
                 if (req.menuTaps > 0) { // right: the next controller button pressed becomes the one
                     menu.learning = true;
@@ -823,12 +838,14 @@ void Overlay::workerMain() {
         // The menu closes by itself after the chosen time without a key; every key starts the count again.
         const double menuIdle = std::chrono::duration<double>(tick - menuTouched).count();
         if (menuOpen && menuIdle >= cfg.menuCloseSeconds) menuOpen = false;
-        if ((unsavedPos || unsavedLook) && (!menuOpen || tick - lastEdit > std::chrono::milliseconds(700))) {
-            const bool moved = unsavedPos;
+        if ((unsavedPos || unsavedLook || unsavedAlarm) && (!menuOpen || tick - lastEdit > std::chrono::milliseconds(700))) {
+            const bool moved = unsavedPos, look = unsavedLook;
             persist([](Ini&) {});
             const Position& p = cfg.positionFor(game);
             if (moved)
                 logf("panel adjusted in the game: x=%.1f y=%.1f dist=%.1f rot=%.1f incl=%.1f", p.xCm, p.yCm, p.distCm, p.yawDeg, p.pitchDeg);
+            else if (!look)
+                logf("alarms adjusted in the game");
             else
                 logf("look adjusted in the game: size %d %%, brightness %d %%, background %d %%", cfg.sizePercent, cfg.brightness, cfg.bgOpacity);
         }
@@ -934,7 +951,7 @@ void Overlay::workerMain() {
 
         if (menuOpen) {
             const int secondsLeft = static_cast<int>(std::ceil(cfg.menuCloseSeconds - menuIdle));
-            const MenuText text = menuText(lang, menu, cfg.positionFor(game), cfg, secondsLeft);
+            const MenuText text = menuText(lang, menu, cfg.positionFor(game), cfg, secondsLeft, now);
             MenuView view;
             for (const auto& name : text.tabs) view.tabs.push_back(widen(name));
             view.tab = menu.tab;

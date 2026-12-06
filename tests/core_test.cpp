@@ -575,16 +575,19 @@ static void testMenu() {
     CHECK_EQ(menuTabSize(0), 6);
     CHECK_EQ(menuTabSize(1), 3);
     CHECK_EQ(menuTabSize(2), 2);
-    CHECK_EQ(menuTabSize(3), 0);
+    CHECK_EQ(menuTabSize(3), 6);
+    CHECK_EQ(menuTabSize(4), 0);
     menuMoveTab(menu, 1);
     CHECK_EQ(menu.tab, 1);
     menuMoveTab(menu, 1);
     CHECK_EQ(menu.tab, 2);
+    menuMoveTab(menu, 1);
+    CHECK_EQ(menu.tab, 3);
     menuMoveTab(menu, 1); // round
     CHECK_EQ(menu.tab, 0);
     menuMoveTab(menu, -1);
-    CHECK_EQ(menu.tab, 2);
-    menuMoveTab(menu, -2);
+    CHECK_EQ(menu.tab, 3);
+    menuMoveTab(menu, -3);
     CHECK_EQ(menu.tab, 0);
     // ...Ctrl+Down goes down into the options of the tab, Ctrl+Up back up.
     menuMoveRow(menu, 1);
@@ -819,6 +822,82 @@ static void testMenu() {
         Ini keys;
         c.store(keys);
         CHECK_EQ(keys.get("general", "touche_centrer"), std::string("Ctrl+F10"));
+    }
+    // Fourth tab: the alarms, set and created without leaving the game.
+    {
+        MenuState fourth;
+        fourth.tab = 3;
+        fourth.row = 1;
+        CHECK_EQ(menuItem(fourth), static_cast<int>(kItemAlarmIndex));
+        Config c;
+        const int64_t now = toSeconds(WallTime{2026, 12, 5, 21, 47, 30});
+        MenuText t = menuText("fr", fourth, Position(), c, 12, now);
+        CHECK_EQ(t.tabs.size(), static_cast<size_t>(4));
+        CHECK_EQ(t.tabs[3], std::string("Alarme"));
+        CHECK_EQ(t.items.size(), static_cast<size_t>(6));
+        CHECK_EQ(t.items[0].first, std::string("Alarme"));
+        CHECK_EQ(t.items[0].second, std::string("1 / 3"));
+        CHECK_EQ(t.items[1].second, std::string("non"));
+        CHECK_EQ(t.items[2].second, std::string("22 h"));
+        CHECK_EQ(t.items[3].second, std::string("30"));
+        CHECK_EQ(t.items[4].second, std::string("non"));
+        CHECK_EQ(t.items[5].first, std::string("Sonner dans"));
+        CHECK_EQ(t.items[5].second, std::string("\xE2\x80\x94")); // off: a dash
+        CHECK_EQ(menuText("en", fourth, Position(), c, 12, now).items[5].first, std::string("Ring in"));
+        CHECK_EQ(menuText("it", fourth, Position(), c, 12, now).tabs[3], std::string("Sveglia"));
+        // Which alarm: one press, one alarm; it goes round. Nothing of the alarms changes.
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmIndex, 5, 1, fourth, c, now), static_cast<int>(kMenuNothing));
+        CHECK_EQ(fourth.alarm, 1);
+        adjustAlarmFromMenu(kItemAlarmIndex, 1, 2, fourth, c, now);
+        CHECK_EQ(fourth.alarm, 0);
+        adjustAlarmFromMenu(kItemAlarmIndex, -1, -1, fourth, c, now);
+        CHECK_EQ(fourth.alarm, 2);
+        CHECK_EQ(menuText("fr", fourth, Position(), c, 12, now).items[0].second, std::string("3 / 3"));
+        // On / off and "every day": one press changes, a key held down does not flicker.
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmEnabled, 9, 1, fourth, c, now), static_cast<int>(kMenuAlarm));
+        CHECK(c.alarms[2].enabled && !c.alarms[0].enabled && !c.alarms[1].enabled);
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmEnabled, 9, 0, fourth, c, now), static_cast<int>(kMenuNothing));
+        CHECK(c.alarms[2].enabled);
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmDaily, -1, -1, fourth, c, now), static_cast<int>(kMenuAlarm));
+        CHECK(c.alarms[2].repeat);
+        // Hour and minutes go round.
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmHour, 3, 1, fourth, c, now), static_cast<int>(kMenuAlarm));
+        CHECK_EQ(c.alarms[2].hour, 1); // 22 + 3
+        adjustAlarmFromMenu(kItemAlarmHour, -2, -1, fourth, c, now);
+        CHECK_EQ(c.alarms[2].hour, 23);
+        adjustAlarmFromMenu(kItemAlarmMinute, 35, 1, fourth, c, now);
+        CHECK_EQ(c.alarms[2].minute, 5); // 30 + 35
+        adjustAlarmFromMenu(kItemAlarmMinute, -6, -1, fourth, c, now);
+        CHECK_EQ(c.alarms[2].minute, 59);
+        CHECK_EQ(c.alarms[2].hour, 23); // the minutes do not carry into the hour
+        CHECK_EQ(alarmMinutesLeft(c.alarms[2], now), 132); // 21:47:30 -> 23:59
+        CHECK_EQ(menuText("fr", fourth, Position(), c, 12, now).items[5].second, std::string("132 min"));
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmHour, 0, 0, fourth, c, now), static_cast<int>(kMenuNothing));
+        CHECK_EQ(adjustAlarmFromMenu(kItemX, 3, 1, fourth, c, now), static_cast<int>(kMenuNothing)); // not an option of this tab
+
+        // "Ring in": from nothing, 5 minutes per step counted from the next full minute, once.
+        fourth.alarm = 0;
+        c.alarms[0].repeat = true;
+        CHECK_EQ(alarmMinutesLeft(c.alarms[0], now), 0);
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmIn, 1, 1, fourth, c, now), static_cast<int>(kMenuAlarm));
+        CHECK(c.alarms[0].enabled && !c.alarms[0].repeat);
+        CHECK(c.alarms[0].hour == 21 && c.alarms[0].minute == 53); // 21:48 + 5: never early
+        CHECK_EQ(alarmMinutesLeft(c.alarms[0], now), 6);
+        adjustAlarmFromMenu(kItemAlarmIn, 2, 1, fourth, c, now); // a key held: two more steps
+        CHECK(c.alarms[0].hour == 22 && c.alarms[0].minute == 3);
+        adjustAlarmFromMenu(kItemAlarmIn, -1, -1, fourth, c, now);
+        CHECK(c.alarms[0].hour == 21 && c.alarms[0].minute == 58);
+        CHECK_EQ(menuText("fr", fourth, Position(), c, 12, now).items[5].second, std::string("11 min"));
+        CHECK_EQ(menuText("fr", fourth, Position(), c, 12, now).items[1].second, std::string("oui"));
+        // Down to nothing: the alarm goes off.
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmIn, -3, -1, fourth, c, now), static_cast<int>(kMenuAlarm));
+        CHECK(!c.alarms[0].enabled);
+        CHECK_EQ(adjustAlarmFromMenu(kItemAlarmIn, -1, -1, fourth, c, now), static_cast<int>(kMenuNothing)); // already off
+        // Past midnight, and never more than twelve hours ahead.
+        adjustAlarmFromMenu(kItemAlarmIn, 30, 1, fourth, c, now); // 150 minutes
+        CHECK(c.alarms[0].enabled && c.alarms[0].hour == 0 && c.alarms[0].minute == 18);
+        adjustAlarmFromMenu(kItemAlarmIn, 500, 1, fourth, c, now);
+        CHECK_EQ(alarmMinutesLeft(c.alarms[0], now), 720);
     }
     // The key shown is the one chosen in the settings program.
     Ini ini;
