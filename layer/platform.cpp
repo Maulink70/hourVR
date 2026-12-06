@@ -119,11 +119,18 @@ bool writeFileAtomic(const std::wstring& path, const std::string& data) {
     DWORD written = 0;
     const bool ok = WriteFile(h, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
     CloseHandle(h);
-    if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    if (!ok) {
         DeleteFileW(tmp.c_str());
         return false;
     }
-    return true;
+    // The file may be open elsewhere for an instant (the settings program reading it, an antivirus):
+    // try again for about half a second rather than lose what was to be saved.
+    for (int attempt = 0; attempt < 20; attempt++) {
+        if (MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+        Sleep(25);
+    }
+    DeleteFileW(tmp.c_str());
+    return false;
 }
 
 WallTime nowWall() {
