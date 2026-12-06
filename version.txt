@@ -1,0 +1,6 @@
+version=1.2-test
+build=33
+channel=dev
+nom=1.2-test (build 33)
+sha256=ea69847247f1f711d5c95e60ace9105bc681b40c4265eec61ef973c0c5844f3a
+commit=05d24c1c385109c2dded858a95fb9b038d0f0e7f
