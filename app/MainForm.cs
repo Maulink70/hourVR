@@ -855,10 +855,9 @@ namespace HourVR
                 string place = keyPlace.Shown.Length == 0 ? "La touche « poser ici »" : keyPlace.Shown;
                 string menu = keyMenu.Shown.Length == 0 ? "La touche « menu en jeu »" : keyMenu.Shown;
                 lblAlarmHelp.Text = "Sous l'heure s'affichent la prochaine alarme et son décompte. Les alarmes sonnent pendant qu'un jeu tourne.\r\n\r\n"
-                                  + "Quand une alarme sonne, un message rouge passe devant tes yeux, où que tu regardes. « Arrêter » la coupe "
-                                  + "(" + toggle + " aussi). « Répéter » la coupe et la fait sonner à nouveau après le délai choisi. "
-                                  + "Sinon elle s'arrête seule après la durée de sonnerie.\r\n\r\n"
-                                  + "Dans le jeu, l'onglet « Alarme » du menu règle ou crée une alarme sans enlever le casque.";
+                                  + "Quand une alarme sonne, un message rouge passe devant tes yeux. « Arrêter » la coupe "
+                                  + "(" + toggle + " aussi). « Répéter » la coupe et la fait sonner à nouveau après le délai choisi.\r\n\r\n"
+                                  + "Réglable aussi dans le jeu : menu, onglet « Alarme ».";
                 lblPlaceHelp.Text = "Chaque touche peut être une touche du clavier ou un bouton de volant, de joystick, de manette : "
                                   + "clique dans la case, puis appuie. Retour arrière = aucune.\r\n"
                                   + "Dans le jeu : regarde droit devant et appuie sur « centrer », l'heure revient devant toi. "
