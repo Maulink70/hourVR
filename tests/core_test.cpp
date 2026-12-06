@@ -551,6 +551,105 @@ static void testAnchor() {
     CHECK(!reused);
 }
 
+// How the clock is shown (always, at a glance, when looked at) and the gaze itself.
+static void testShowModes() {
+    Config cfg;
+    CHECK_EQ(showMode(cfg), static_cast<int>(kShowAlways));
+    CHECK(!cfg.hiddenMode());
+    // One press to the right at a time: always -> at a glance -> when looked at -> always.
+    CHECK_EQ(adjustModeFromMenu(kItemShowMode, 0, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustModeFromMenu(kItemShowMode, 1, cfg), static_cast<int>(kMenuLook));
+    CHECK(cfg.peek && !cfg.gaze && cfg.hiddenMode());
+    CHECK_EQ(adjustModeFromMenu(kItemShowMode, 1, cfg), static_cast<int>(kMenuLook));
+    CHECK(!cfg.peek && cfg.gaze && cfg.hiddenMode());
+    CHECK_EQ(showMode(cfg), static_cast<int>(kShowGaze));
+    CHECK_EQ(adjustModeFromMenu(kItemShowMode, 1, cfg), static_cast<int>(kMenuLook));
+    CHECK(!cfg.peek && !cfg.gaze);
+    CHECK_EQ(adjustModeFromMenu(kItemShowMode, -1, cfg), static_cast<int>(kMenuLook)); // left: the other way round
+    CHECK_EQ(showMode(cfg), static_cast<int>(kShowGaze));
+    // Both ticked in the settings program: the gaze wins (the key still gives a glance).
+    cfg.peek = true;
+    CHECK_EQ(showMode(cfg), static_cast<int>(kShowGaze));
+    cfg.peek = false;
+    // The zone: narrow, medium, wide; it stops at each end, and only counts in gaze mode.
+    CHECK_EQ(cfg.gazeZone, 1);
+    CHECK_NEAR(cfg.gazeDegrees(), 25.0, 1e-9);
+    CHECK_EQ(adjustModeFromMenu(kItemGazeZone, 1, cfg), static_cast<int>(kMenuLook));
+    CHECK_EQ(cfg.gazeZone, 2);
+    CHECK_NEAR(cfg.gazeDegrees(), 35.0, 1e-9);
+    CHECK_EQ(adjustModeFromMenu(kItemGazeZone, 1, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustModeFromMenu(kItemGazeZone, -5, cfg), static_cast<int>(kMenuLook));
+    CHECK_EQ(cfg.gazeZone, 0);
+    CHECK_NEAR(cfg.gazeDegrees(), 15.0, 1e-9);
+    setShowMode(cfg, kShowAlways);
+    CHECK_EQ(adjustModeFromMenu(kItemGazeZone, 1, cfg), static_cast<int>(kMenuNothing));
+    CHECK_EQ(adjustModeFromMenu(kItemSize, 1, cfg), static_cast<int>(kMenuNothing)); // not its business
+    // Kept in the settings file.
+    setShowMode(cfg, kShowGaze);
+    cfg.gazeZone = 2;
+    Ini ini;
+    cfg.store(ini);
+    CHECK_EQ(ini.get("general", "regard"), std::string("1"));
+    CHECK_EQ(ini.get("general", "regard_zone"), std::string("2"));
+    CHECK_EQ(ini.get("general", "coup_oeil"), std::string("0"));
+    Config back;
+    back.load(ini);
+    CHECK(back.gaze && !back.peek);
+    CHECK_EQ(back.gazeZone, 2);
+    ini.set("general", "regard_zone", "9"); // out of range: the widest
+    back.load(ini);
+    CHECK_EQ(back.gazeZone, 2);
+    // In the menu: the choice and, in gaze mode, the zone.
+    MenuState menu;
+    menu.tab = 1;
+    menu.row = 1;
+    Position pos;
+    MenuText text = menuText("fr", menu, pos, cfg, 10);
+    CHECK_EQ(text.items.size(), static_cast<size_t>(5));
+    CHECK_EQ(text.items[0].first, std::string("Affichage de l'heure"));
+    CHECK_EQ(text.items[0].second, std::string("regard"));
+    CHECK_EQ(text.items[1].second, std::string("large"));
+    setShowMode(cfg, kShowGlance);
+    text = menuText("fr", menu, pos, cfg, 10);
+    CHECK_EQ(text.items[0].second, std::string("coup d'\xC5\x93il"));
+    CHECK_EQ(text.items[1].second, std::string("\xE2\x80\x94"));
+    setShowMode(cfg, kShowAlways);
+    CHECK_EQ(menuText("en", menu, pos, cfg, 10).items[0].second, std::string("always"));
+    CHECK_EQ(menuText("it", menu, pos, cfg, 10).items[0].second, std::string("sempre"));
+
+    // The angle between the way the head points and the clock.
+    Pose head; // at the origin, looking along -Z
+    CHECK_NEAR(gazeAngleDeg(head, Vec3{0, 0, -1}), 0.0, 1e-6);
+    CHECK_NEAR(gazeAngleDeg(head, Vec3{0, -1, -1}), 45.0, 1e-6);  // down and ahead
+    CHECK_NEAR(gazeAngleDeg(head, Vec3{1, 0, 0}), 90.0, 1e-6);    // to the right
+    CHECK_NEAR(gazeAngleDeg(head, Vec3{0, 0, 2}), 180.0, 1e-6);   // behind
+    CHECK_NEAR(gazeAngleDeg(head, Vec3{0, 0, 0}), 180.0, 1e-6);   // the head is on it
+    head.p = {1, 0, 0}; // the head moved to the right: the same point is now to the left
+    CHECK_NEAR(gazeAngleDeg(head, Vec3{0, 0, -1}), 45.0, 1e-6);
+    Position turned;
+    turned.pitchDeg = 0;
+    turned.yawDeg = 45; // the head turns 45 degrees to the left, and looks at that point
+    head.q = poseFromPosition(turned).q;
+    CHECK_NEAR(gazeAngleDeg(head, Vec3{0, 0, -1}), 0.0, 1e-6);
+
+    // Looked at or not: appears inside the zone, goes away a moment after the head has clearly left it.
+    GazeWatch watch;
+    CHECK(!watch.update(40.0, 25.0, 1000));
+    CHECK(!watch.update(25.5, 25.0, 1010)); // just outside
+    CHECK(watch.update(24.0, 25.0, 1020));  // inside: shown at once
+    CHECK(watch.update(30.0, 25.0, 1030));  // a little outside: still shown
+    CHECK(watch.update(30.0, 25.0, 5000));  // ...for as long as it lasts
+    CHECK(watch.update(40.0, 25.0, 5100));  // clearly outside: stays a moment
+    CHECK(watch.update(40.0, 25.0, 5400));
+    CHECK(!watch.update(40.0, 25.0, 5450)); // more than 0.4 s after the last time inside
+    CHECK(!watch.update(30.0, 25.0, 5460)); // hidden: the zone is its plain size again
+    CHECK(watch.update(10.0, 25.0, 5470));
+    CHECK(watch.update(60.0, 25.0, 5480)); // a quick look away and back: no flicker
+    CHECK(watch.update(10.0, 25.0, 5600));
+    watch.reset();
+    CHECK(!watch.update(30.0, 25.0, 5610));
+}
+
 static void testMenu() {
     // A key held down: one step at once, a pause, then a steady repeat that speeds up.
     KeyRepeat key;
@@ -573,7 +672,7 @@ static void testMenu() {
     MenuState menu;
     CHECK_EQ(menuItem(menu), -1);
     CHECK_EQ(menuTabSize(0), 6);
-    CHECK_EQ(menuTabSize(1), 3);
+    CHECK_EQ(menuTabSize(1), 5);
     CHECK_EQ(menuTabSize(2), 2);
     CHECK_EQ(menuTabSize(3), 6);
     CHECK_EQ(menuTabSize(4), 0);
@@ -607,7 +706,9 @@ static void testMenu() {
     CHECK_EQ(menu.row, 0);
     menuMoveTab(menu, 1);
     menuMoveRow(menu, 1);
-    CHECK_EQ(menuItem(menu), static_cast<int>(kItemSize)); // the first option of the second tab
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemShowMode)); // the first option of the second tab
+    menuMoveRow(menu, 2);
+    CHECK_EQ(menuItem(menu), static_cast<int>(kItemSize));
     menuMoveRow(menu, 2);
     CHECK_EQ(menuItem(menu), static_cast<int>(kItemBackground)); // the last one of the second tab
     menuMoveRow(menu, 1);
@@ -730,15 +831,16 @@ static void testMenu() {
     CHECK(text.help.find("Ctrl + Subtract : fermer") != std::string::npos);
     where.tab = 1;
     text = menuText("fr", where, at, shown, 12);
-    CHECK_EQ(text.items.size(), static_cast<size_t>(3));
+    CHECK_EQ(text.items.size(), static_cast<size_t>(5)); // how the clock is shown, the zone of the gaze, then the look
+    CHECK_EQ(text.items[0].second, std::string("toujours"));
     CHECK_EQ(text.countdown, std::string("Fermeture dans 12 s"));
     CHECK_EQ(menuText("fr", where, at, shown, -2).countdown, std::string("Fermeture dans 0 s"));
     CHECK_EQ(menuText("en", where, at, shown, 7).countdown, std::string("Closes in 7 s"));
-    CHECK_EQ(text.items[0].second, std::string("40 %"));
-    CHECK_EQ(text.items[1].first, std::string("Luminosit\xC3\xA9"));
-    CHECK_EQ(text.items[1].second, std::string("100 %"));
-    CHECK_EQ(text.items[2].second, std::string("60 %"));
-    CHECK_EQ(menuText("en", where, at, shown, 12).items[0].first, std::string("Size"));
+    CHECK_EQ(text.items[2].second, std::string("40 %"));
+    CHECK_EQ(text.items[3].first, std::string("Luminosit\xC3\xA9"));
+    CHECK_EQ(text.items[3].second, std::string("100 %"));
+    CHECK_EQ(text.items[4].second, std::string("60 %"));
+    CHECK_EQ(menuText("en", where, at, shown, 12).items[2].first, std::string("Size"));
     CHECK_EQ(menuText("it", MenuState(), at, shown, 12).items[2].first, std::string("Altezza"));
     CHECK_EQ(menuText("de", where, at, shown, 12).tabs[1], std::string("Display")); // unknown language: English
     // Third tab: the controller button that recentres, and the time before the menu closes.
@@ -946,6 +1048,7 @@ int main() {
     testPose();
     testAnchor();
     testMenu();
+    testShowModes();
     testSrgb();
     if (g_failed) {
         std::printf("%d check(s) failed\n", g_failed);

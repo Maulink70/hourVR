@@ -45,7 +45,8 @@ namespace HourVR
         private Label lblState;
         private Button btnUpdate;
         // Display tab
-        private CheckBox chkVisible, chkDate, chk24h, chkPeek, chkUtc, chkFps;
+        private CheckBox chkVisible, chkDate, chk24h, chkPeek, chkGaze, chkUtc, chkFps;
+        private ComboBox cmbGaze;
         private KeyOrButtonBox keyToggle, keyPlace, keyMenu, keyCenter, keyAlarmStop, keyAlarmSnooze;
         private readonly List<KeyValuePair<KeyOrButtonBox, string>> commands = new List<KeyValuePair<KeyOrButtonBox, string>>();
         private NumericUpDown numPeek;
@@ -301,6 +302,20 @@ namespace HourVR
             Hint(page, "s : heure cachée, la touche la montre", 240, y);
             y += 30;
 
+            // Gaze mode: the clock stays hidden and appears while the player turns the head towards it.
+            chkGaze = new CheckBox { Text = "Mode regard", Location = new Point(16, y), AutoSize = true };
+            chkGaze.CheckedChanged += delegate { Change(Settings.General, "regard", chkGaze.Checked ? "1" : "0"); };
+            page.Controls.Add(chkGaze);
+            cmbGaze = new ComboBox { Location = new Point(184, y), Size = new Size(112, 23), DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbGaze.Items.AddRange(new object[] { "Zone étroite", "Zone moyenne", "Zone large" });
+            cmbGaze.SelectedIndexChanged += delegate
+            {
+                if (cmbGaze.SelectedIndex >= 0) Change(Settings.General, "regard_zone", cmbGaze.SelectedIndex.ToString(CultureInfo.InvariantCulture));
+            };
+            page.Controls.Add(cmbGaze);
+            Hint(page, "visible si tu la regardes", 302, y);
+            y += 30;
+
             chkDate = new CheckBox { Text = "Afficher la date", Location = new Point(16, y), AutoSize = true };
             chkDate.CheckedChanged += delegate { Change(Settings.General, "afficher_date", chkDate.Checked ? "1" : "0"); };
             page.Controls.Add(chkDate);
@@ -415,7 +430,7 @@ namespace HourVR
 
             Hint(page, "Aperçu (la taille réelle se juge dans le casque)", 14, y - 4);
             y += 20;
-            preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 112), BorderStyle = BorderStyle.FixedSingle };
+            preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 92), BorderStyle = BorderStyle.FixedSingle };
             page.Controls.Add(preview);
             return page;
         }
@@ -791,7 +806,9 @@ namespace HourVR
                 keyAlarmSnooze.SetValue(ini.Get(Settings.General, "touche_alarme_reporter", ""), ini.Get(Settings.General, "bouton_alarme_reporter", ""));
                 chkPeek.Checked = ini.GetBool(Settings.General, "coup_oeil", false);
                 numPeek.Value = ini.GetInt(Settings.General, "coup_oeil_s", 5, 2, 30);
-                chkVisible.Enabled = !chkPeek.Checked; // in glance mode the clock always starts hidden
+                chkGaze.Checked = ini.GetBool(Settings.General, "regard", false);
+                cmbGaze.SelectedIndex = ini.GetInt(Settings.General, "regard_zone", 1, 0, 2);
+                chkVisible.Enabled = !chkPeek.Checked && !chkGaze.Checked; // in these modes the clock always starts hidden
                 chkFps.Checked = ini.GetBool(Settings.General, "fps", false);
                 chkUtc.Checked = ini.GetBool(Settings.General, "utc", false);
                 List<string> utcGames = Settings.SplitGames(ini.Get(Settings.General, "utc_jeux", ""));

@@ -416,6 +416,8 @@ void Config::load(const Ini& ini) {
     if (!parsePadButton(ini.get(g, "bouton_alarme_reporter"), alarmSnoozeButton)) alarmSnoozeButton = PadButton();
     peek = getBool(ini, g, "coup_oeil", def.peek);
     peekSeconds = getInt(ini, g, "coup_oeil_s", def.peekSeconds, 2, 30);
+    gaze = getBool(ini, g, "regard", def.gaze);
+    gazeZone = getInt(ini, g, "regard_zone", def.gazeZone, 0, 2);
     showUtc = getBool(ini, g, "utc", def.showUtc);
     utcGames = trim(ini.get(g, "utc_jeux"));
     showFps = getBool(ini, g, "fps", def.showFps);
@@ -473,6 +475,8 @@ void Config::store(Ini& ini) const {
     ini.set(g, "bouton_alarme_reporter", formatPadButton(alarmSnoozeButton));
     ini.set(g, "coup_oeil", peek ? "1" : "0");
     ini.set(g, "coup_oeil_s", std::to_string(peekSeconds));
+    ini.set(g, "regard", gaze ? "1" : "0");
+    ini.set(g, "regard_zone", std::to_string(gazeZone));
     ini.set(g, "utc", showUtc ? "1" : "0");
     ini.set(g, "utc_jeux", utcGames);
     ini.set(g, "fps", showFps ? "1" : "0");
@@ -741,7 +745,7 @@ std::string bannerText(const std::string& lang, int hour, int minute, const std:
 // Adjustment menu
 // ---------------------------------------------------------------------------------------------
 namespace {
-const int kTabFirst[kMenuTabs + 1] = {kItemCenter, kItemSize, kItemCenterButton, kItemAlarmIndex, kMenuItems}; // first option of each tab
+const int kTabFirst[kMenuTabs + 1] = {kItemCenter, kItemShowMode, kItemCenterButton, kItemAlarmIndex, kMenuItems}; // first option of each tab
 // When the alarm rings next: today at its time, or tomorrow when that is past.
 int64_t alarmTarget(const AlarmSetting& alarm, int64_t now) {
     WallTime t = fromSeconds(now);
@@ -819,6 +823,39 @@ int adjustFromMenu(int item, int steps, Position& pos, Config& cfg) {
     return changed;
 }
 
+double Config::gazeDegrees() const {
+    static const double zones[3] = {15.0, 25.0, 35.0};
+    return zones[clampInt(gazeZone, 0, 2)];
+}
+
+int showMode(const Config& cfg) {
+    return cfg.gaze ? kShowGaze : cfg.peek ? kShowGlance : kShowAlways;
+}
+
+void setShowMode(Config& cfg, int mode) {
+    cfg.gaze = mode == kShowGaze;
+    cfg.peek = mode == kShowGlance;
+}
+
+int adjustModeFromMenu(int item, int taps, Config& cfg) {
+    if (taps == 0) return kMenuNothing;
+    if (item == kItemShowMode) {
+        const int before = showMode(cfg);
+        const int mode = wrap(before + taps, kShowModes);
+        if (mode == before) return kMenuNothing;
+        setShowMode(cfg, mode);
+        return kMenuLook;
+    }
+    if (item == kItemGazeZone) {
+        if (!cfg.gaze) return kMenuNothing; // only in gaze mode
+        const int zone = clampInt(cfg.gazeZone + taps, 0, 2);
+        if (zone == cfg.gazeZone) return kMenuNothing;
+        cfg.gazeZone = zone;
+        return kMenuLook;
+    }
+    return kMenuNothing;
+}
+
 int alarmMinutesLeft(const AlarmSetting& alarm, int64_t now) {
     if (!alarm.enabled) return 0;
     return static_cast<int>((alarmTarget(alarm, now) - now + 59) / 60);
@@ -886,25 +923,30 @@ MenuText menuText(const std::string& lang, const MenuState& state, const Positio
         const char* clear;  // what left does there
         const char* yes;
         const char* no;
+        const char* modes[kShowModes]; // how the clock is shown
+        const char* zones[3];          // the zone of the gaze
     };
     static const Texts fr = {{"Position", "Affichage", "Commandes", "Alarme"},
-                             {"Centrer devant moi", "Gauche / droite", "Hauteur", "Distance", "Rotation", "Inclinaison", "Taille",
+                             {"Centrer devant moi", "Gauche / droite", "Hauteur", "Distance", "Rotation", "Inclinaison", "Affichage de l'heure", "Zone du regard", "Taille",
                               "Luminosit\xC3\xA9", "Fond sombre", "Bouton de centrage", "Fermeture du menu", "Alarme", "Active", "Heure",
                               "Minutes", "Tous les jours", "Sonner dans"},
                              "onglet", "options", "choisir", "modifier", "fermer", "Fermeture dans", "centrer",
-                             "aucun", "appuie sur le bouton\xE2\x80\xA6", "bouton", "choisir un bouton", "aucun", "oui", "non"};
+                             "aucun", "appuie sur le bouton\xE2\x80\xA6", "bouton", "choisir un bouton", "aucun", "oui", "non",
+                             {"toujours", "coup d'\xC5\x93il", "regard"}, {"\xC3\xA9troite", "moyenne", "large"}};
     static const Texts it = {{"Posizione", "Aspetto", "Comandi", "Sveglia"},
-                             {"Centrare davanti a me", "Sinistra / destra", "Altezza", "Distanza", "Rotazione", "Inclinazione", "Dimensione",
+                             {"Centrare davanti a me", "Sinistra / destra", "Altezza", "Distanza", "Rotazione", "Inclinazione", "Visualizzazione dell'ora", "Zona dello sguardo", "Dimensione",
                               "Luminosit\xC3\xA0", "Sfondo scuro", "Pulsante per centrare", "Chiusura del menu", "Sveglia", "Attiva", "Ora",
                               "Minuti", "Ogni giorno", "Suonare tra"},
                              "scheda", "opzioni", "scegliere", "modificare", "chiudere", "Chiusura tra", "centrare",
-                             "nessuno", "premi il pulsante\xE2\x80\xA6", "pulsante", "scegliere un pulsante", "nessuno", "s\xC3\xAC", "no"};
+                             "nessuno", "premi il pulsante\xE2\x80\xA6", "pulsante", "scegliere un pulsante", "nessuno", "s\xC3\xAC", "no",
+                             {"sempre", "colpo d'occhio", "sguardo"}, {"stretta", "media", "larga"}};
     static const Texts en = {{"Position", "Display", "Controls", "Alarm"},
-                             {"Centre in front of me", "Left / right", "Height", "Distance", "Rotation", "Tilt", "Size", "Brightness",
+                             {"Centre in front of me", "Left / right", "Height", "Distance", "Rotation", "Tilt", "Clock shown", "Gaze zone", "Size", "Brightness",
                               "Dark background", "Centring button", "Menu closes after", "Alarm", "On", "Hour", "Minutes", "Every day",
                               "Ring in"},
                              "tab", "options", "choose", "change", "close", "Closes in", "centre",
-                             "none", "press the button\xE2\x80\xA6", "button", "choose a button", "none", "yes", "no"};
+                             "none", "press the button\xE2\x80\xA6", "button", "choose a button", "none", "yes", "no",
+                             {"always", "at a glance", "when looked at"}, {"narrow", "medium", "wide"}};
     const Texts& t = lang == "fr" ? fr : lang == "it" ? it : en;
     const std::string cm = " cm", deg = "\xC2\xB0", pct = " %";
     // The controller button: its number as Windows shows it (from 1), then the device, shortened.
@@ -934,7 +976,9 @@ MenuText menuText(const std::string& lang, const MenuState& state, const Positio
     const std::string values[kMenuItems] = {"\xE2\x86\x90 \xE2\x86\x92", // the action: the two arrows
                                             fmtDouble(pos.xCm) + cm,           fmtDouble(pos.yCm) + cm,
                                             fmtDouble(pos.distCm) + cm,        fmtDouble(pos.yawDeg) + deg,
-                                            fmtDouble(pos.pitchDeg) + deg,     std::to_string(cfg.sizePercent) + pct,
+                                            fmtDouble(pos.pitchDeg) + deg,     t.modes[showMode(cfg)],
+                                            cfg.gaze ? t.zones[clampInt(cfg.gazeZone, 0, 2)] : "\xE2\x80\x94",
+                                            std::to_string(cfg.sizePercent) + pct,
                                             std::to_string(cfg.brightness) + pct, std::to_string(cfg.bgOpacity) + pct,
                                             buttonText,                        std::to_string(cfg.menuCloseSeconds) + " s",
                                             std::to_string(alarmIndex + 1) + " / " + std::to_string(kAlarmCount),
@@ -1061,6 +1105,27 @@ Pose poseFromPosition(const Position& pos) {
     p.q = mul(qYaw, qPitch);
     p.p = {pos.xCm / 100.0, pos.yCm / 100.0, -pos.distCm / 100.0};
     return p;
+}
+
+double gazeAngleDeg(const Pose& head, const Vec3& target) {
+    const Vec3 to{target.x - head.p.x, target.y - head.p.y, target.z - head.p.z};
+    const double len = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+    if (len < 1e-6) return 180.0;
+    const Vec3 fwd = rotate(head.q, Vec3{0, 0, -1});
+    const double c = clampD((fwd.x * to.x + fwd.y * to.y + fwd.z * to.z) / len, -1.0, 1.0);
+    return std::acos(c) * 180.0 / kPi;
+}
+
+bool GazeWatch::update(double angleDeg, double zoneDeg, int64_t nowMs) {
+    // Once shown, the zone is a little wider and the clock stays a moment after the head has left it.
+    const bool inside = angleDeg <= (m_on ? zoneDeg + 6.0 : zoneDeg);
+    if (inside) {
+        m_on = true;
+        m_lastInside = nowMs;
+    } else if (m_on && nowMs - m_lastInside > 400) {
+        m_on = false;
+    }
+    return m_on;
 }
 
 bool centerOnHead(const Pose& head, const Position& current, Pose& anchor, Position& out) {

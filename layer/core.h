@@ -134,6 +134,10 @@ struct Config {
     // Glance mode: the clock stays hidden and the show/hide command shows it for a few seconds.
     bool peek = false;
     int peekSeconds = 5; // 2..30
+    // Gaze mode: the clock stays hidden and appears while the player turns the head towards it
+    // (the show/hide command still shows it for a few seconds).
+    bool gaze = false;
+    int gazeZone = 1; // how close to the clock the head must point: 0 narrow, 1 medium, 2 wide
     // A line with the UTC time under the clock, in every game or in the games listed
     // (lower-case exe names separated by commas; empty or "*": every game).
     bool showUtc = false;
@@ -156,6 +160,8 @@ struct Config {
     Position defaultPos;
     std::map<std::string, Position> gamePos; // key: lower-case exe name
 
+    bool hiddenMode() const { return peek || gaze; } // the clock is hidden unless asked for
+    double gazeDegrees() const;                      // the angle of the zone chosen
     const Position& positionFor(const std::string& game) const;
     bool utcFor(const std::string& game) const; // the UTC line is shown in this game
 
@@ -254,6 +260,8 @@ enum MenuItemId {
     kItemDistance,
     kItemYaw,
     kItemPitch,
+    kItemShowMode, // how the clock is shown: always, at a glance (a key or button), when looked at
+    kItemGazeZone, // "when looked at": how close to the clock the head must point
     kItemSize,
     kItemBrightness,
     kItemBackground,
@@ -284,6 +292,13 @@ int menuItem(const MenuState& state);
 enum MenuChange { kMenuNothing = 0, kMenuPosition = 1, kMenuLook = 2, kMenuAlarm = 4 };
 // Changes an option: right (+) raises the value, left (-) lowers it. Returns what changed.
 int adjustFromMenu(int item, int steps, Position& pos, Config& cfg);
+// How the clock is shown, as one choice out of three.
+enum ShowMode { kShowAlways = 0, kShowGlance, kShowGaze, kShowModes };
+int showMode(const Config& cfg);
+void setShowMode(Config& cfg, int mode);
+// The options changed one press at a time (how the clock is shown, the zone of the gaze).
+// Returns kMenuLook when one changed.
+int adjustModeFromMenu(int item, int taps, Config& cfg);
 // The same for the options of the tab "alarm". "steps" counts a key held down (hour, minutes,
 // "ring in"); "taps" counts each press once (which alarm, on / off, every day). "now": local seconds.
 // Returns kMenuAlarm when a setting of an alarm changed.
@@ -335,6 +350,21 @@ void storeAnchor(Ini& ini, const std::string& game, const Pose& anchor);
 // is usable yet.
 bool chooseAnchor(const Pose& head, bool hasSaved, const Pose& saved, Pose& anchor, bool& reused);
 Pose poseFromPosition(const Position& pos);
+// Gaze mode. The angle, in degrees, between the way the head points and the direction of a
+// point (the centre of the clock); 180 when the head is on the point.
+double gazeAngleDeg(const Pose& head, const Vec3& target);
+// Decides whether the clock is looked at: it appears as soon as the head points inside the
+// zone, and goes away once the head has pointed clearly outside for a short while, so that it
+// does not flicker at the edge.
+class GazeWatch {
+  public:
+    bool update(double angleDeg, double zoneDeg, int64_t nowMs);
+    void reset() { m_on = false; }
+
+  private:
+    bool m_on = false;
+    int64_t m_lastInside = 0;
+};
 // "Centre in front of me": the player's place becomes where the head is and the way it faces
 // now, and the panel goes straight ahead, squarely facing the player (no left/right offset, no
 // rotation); height, distance and tilt stay. False when the head looks almost straight up or down.

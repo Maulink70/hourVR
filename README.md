@@ -43,6 +43,20 @@ Onglet **Affichage**, case **Mode coup d'œil** : l'heure reste cachée et la to
 « afficher / masquer » la montre pendant la durée choisie (2 à 30 secondes), puis elle
 disparaît toute seule. Une alarme qui sonne s'affiche toujours.
 
+### Mode regard
+
+Onglet **Affichage**, case **Mode regard** : l'heure reste cachée et apparaît toute seule
+quand tu tournes la tête vers son emplacement ; elle disparaît quand tu regardes ailleurs.
+La liste à côté règle la zone : **étroite** (il faut bien viser l'heure), **moyenne** ou
+**large** (elle apparaît dès que la tête s'en approche). La touche « afficher / masquer »
+continue de la montrer quelques secondes, comme en mode coup d'œil.
+
+Ces modes se choisissent aussi dans le jeu : menu, onglet **Affichage**, ligne **Affichage
+de l'heure** (toujours, coup d'œil, regard) et, en mode regard, **Zone du regard**.
+
+Un bouton de volant ou de manette ne compte que pendant que le jeu affiche son image : un
+appui pendant un écran de chargement est ignoré (sauf les boutons d'alarme).
+
 ### Heure UTC et images par seconde
 
 Onglet **Affichage** :
@@ -59,7 +73,8 @@ Onglet **Affichage** :
 **Ctrl + −** (pavé numérique) affiche un petit menu en haut de la vue. Il s'ouvre sur ses quatre onglets :
 
 - **Position** : centrer devant moi, gauche / droite, hauteur, distance, rotation, inclinaison ;
-- **Affichage** : taille, luminosité, fond sombre ;
+- **Affichage** : affichage de l'heure (toujours, coup d'œil, regard), zone du regard, taille,
+  luminosité, fond sombre ;
 - **Commandes** : bouton de centrage (volant, manette…), délai de fermeture du menu ;
 - **Alarme** : régler ou créer une alarme sans enlever le casque. Première ligne : laquelle
   des trois alarmes ; puis active ou non, heure, minutes, tous les jours. Dernière ligne,
@@ -103,7 +118,7 @@ elle est pile en face.
 
 ## Le programme de réglages
 
-- **Affichage** : afficher ou non l'heure au lancement, touche, mode coup d'œil, date,
+- **Affichage** : afficher ou non l'heure au lancement, touche, mode coup d'œil, mode regard, date,
   format 24 h, heure UTC, images par seconde, taille, couleur et luminosité des caractères,
   police, fond sombre.
 - **Alarme** : trois alarmes, chacune avec son heure, son message et « tous les jours » ;

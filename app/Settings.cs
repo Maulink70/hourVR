@@ -64,6 +64,8 @@ namespace HourVR
             ini.Set(General, "menu_fermeture_s", "15");
             ini.Set(General, "coup_oeil", "0");
             ini.Set(General, "coup_oeil_s", "5");
+            ini.Set(General, "regard", "0");
+            ini.Set(General, "regard_zone", "1");
             ini.Set(General, "utc", "0");
             ini.Set(General, "utc_jeux", "");
             ini.Set(General, "fps", "0");

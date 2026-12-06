@@ -1126,7 +1126,7 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         tap(ctrlLeft);
         CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "inclinaison_deg") == "-60.5"; }));
         // Down from the last option: back on the tabs. Right: the second tab, which has fewer lines;
-        // the menu keeps its top edge. Its first option (size): the characters grow.
+        // the menu keeps its top edge.
         const float widthSmall = findQuad(mock, mock.spaceLocal) ? findQuad(mock, mock.spaceLocal)->size.width : 0.0f;
         const XrCompositionLayerQuad tall = findQuad(mock, mock.spaceView) ? *findQuad(mock, mock.spaceView) : XrCompositionLayerQuad{};
         tap(ctrlDown);
@@ -1139,6 +1139,26 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
             CHECK(std::fabs((m->pose.position.y + m->size.height / 2) - (tall.pose.position.y + tall.size.height / 2)) < 1e-4f);
             REQUIRE(capture(mock, *m, prefix + L"7_menu_affichage.png", shot));
         }
+        // Its first option: how the clock is shown. Right: at a glance (hidden, except while the menu is open).
+        tap(ctrlDown);
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "coup_oeil") == "1" && readIni().get("general", "regard") == "0"; }));
+        CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
+        // Right again: when looked at. The next option is its zone: wide, then medium again.
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "regard") == "1" && readIni().get("general", "coup_oeil") == "0"; }));
+        tap(ctrlDown);
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "regard_zone") == "2"; }));
+        tap(ctrlLeft);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "regard_zone") == "1"; }));
+        // Back up, right once more: always shown, as before.
+        tap(ctrlUp);
+        tap(ctrlRight);
+        CHECK(pump(api, mock, [&] { return readIni().get("general", "regard") == "0" && readIni().get("general", "coup_oeil") == "0"; }));
+        CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
+        // Third option (size): the characters grow.
+        tap(ctrlDown);
         tap(ctrlDown);
         tap(ctrlRight);
         CHECK(pump(api, mock, [&] {
@@ -1146,7 +1166,9 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
             return q && q->size.width > widthSmall * 1.01f;
         }));
         CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "distance_cm") == text(startDist + 0.5) && readIni().get("general", "taille") == "81"; }));
-        // Up: the tabs; up again goes round to the last option of this tab (the background).
+        // Up three times: the tabs; up again goes round to the last option of this tab (the background).
+        tap(ctrlUp);
+        tap(ctrlUp);
         tap(ctrlUp);
         tap(ctrlUp);
         tap(ctrlRight);
@@ -1413,6 +1435,18 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
         pressPad(4);
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
+        // A press while the game shows nothing (a loading screen: no frame for a while) does not count:
+        // the menu would open without the player seeing it.
+        Sleep(700);
+        api.setPad(pad, padLabel, 4);
+        Sleep(300);
+        api.setPad(pad, padLabel, -1);
+        Sleep(200);
+        for (int i = 0; i < 8; i++) {
+            submitFrame(api, mock);
+            Sleep(50);
+            CHECK(findQuad(mock, mock.spaceView) == nullptr);
+        }
         // "Place here" on a button: the clock goes where the player looks.
         const XrCompositionLayerQuad before = findQuad(mock, mock.spaceLocal) ? *findQuad(mock, mock.spaceLocal) : XrCompositionLayerQuad{};
         const std::string heightBefore = readIni().get(gameSec, "y_cm");
@@ -1556,6 +1590,77 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         pressKeys(toggleKey);
         CHECK(pump(api, mock, [&] { return !inView(); }));
         CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
+    }
+
+    // 8e. Gaze mode: the clock stays hidden and appears while the head points towards it.
+    std::printf("- gaze mode\n");
+    {
+        const auto headBefore = mock.head;
+        const auto shown = [&] { return findQuad(mock, mock.spaceLocal) != nullptr; };
+        REQUIRE(shown());
+        const XrVector3f target = findQuad(mock, mock.spaceLocal)->pose.position; // the centre of the clock
+        // The head points "above" degrees above the centre of the clock.
+        auto lookAbove = [&](double above) {
+            const double dx = target.x - mock.head.position.x, dy = target.y - mock.head.position.y, dz = target.z - mock.head.position.z;
+            const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+            hourvr::Position aim;
+            aim.yawDeg = std::atan2(-dx, -dz) / kDeg;
+            aim.pitchDeg = std::asin(dy / len) / kDeg + above;
+            const hourvr::Pose pose = hourvr::poseFromPosition(aim);
+            mock.head.orientation = {static_cast<float>(pose.q.x), static_cast<float>(pose.q.y), static_cast<float>(pose.q.z),
+                                     static_cast<float>(pose.q.w)};
+            submitFrame(api, mock);
+        };
+        auto staysFor = [&](bool wanted, int ms) {
+            for (int waited = 0; waited < ms; waited += 50) {
+                submitFrame(api, mock);
+                Sleep(50);
+                if (shown() != wanted) return false;
+            }
+            return true;
+        };
+        lookAbove(60); // well away from it
+        change([](hourvr::Ini& ini) {
+            ini.set("general", "regard", "1");
+            ini.set("general", "regard_zone", "1"); // medium: 25 degrees
+        });
+        CHECK(pump(api, mock, [&] { return !shown(); }));
+        CHECK(staysFor(false, 500));
+        lookAbove(0); // straight at it
+        CHECK(pump(api, mock, shown));
+        lookAbove(20); // still inside the zone
+        CHECK(staysFor(true, 800));
+        lookAbove(45); // away: it goes after a moment
+        CHECK(pump(api, mock, [&] { return !shown(); }));
+        lookAbove(30); // outside the medium zone...
+        CHECK(staysFor(false, 600));
+        change([](hourvr::Ini& ini) { ini.set("general", "regard_zone", "2"); }); // ...inside the wide one (35 degrees)
+        CHECK(pump(api, mock, shown));
+        // Looking elsewhere, the show / hide key still gives a glance (two seconds here).
+        lookAbove(70);
+        CHECK(pump(api, mock, [&] { return !shown(); }));
+        pressKeys(toggleKey);
+        CHECK(pump(api, mock, shown));
+        CHECK(staysFor(true, 1000));
+        CHECK(pump(api, mock, [&] { return !shown(); }, 4000));
+        // The menu shows the clock while it is open, wherever the head points.
+        {
+            const int ctrlMinus[] = {0x11, 0x6D};
+            pressKeys(ctrlMinus);
+            CHECK(pump(api, mock, shown));
+            CHECK(findQuad(mock, mock.spaceView) != nullptr);
+            pressKeys(ctrlMinus);
+            CHECK(pump(api, mock, [&] { return !shown(); }, 4000));
+        }
+        // Gaze mode off: the clock is back for good.
+        change([](hourvr::Ini& ini) {
+            ini.set("general", "regard", "0");
+            ini.set("general", "regard_zone", "1");
+        });
+        CHECK(pump(api, mock, shown));
+        CHECK(staysFor(true, 500));
+        mock.head = headBefore;
+        submitFrame(api, mock);
     }
 
     // 9. A runtime that refuses our layers still gets the game's frame.

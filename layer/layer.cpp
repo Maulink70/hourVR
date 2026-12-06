@@ -94,6 +94,8 @@ class Overlay {
         uint32_t recenterSeq = 0;    // goes up each time the controller button asks to centre the clock
         uint32_t placeAskSeq = 0;    // ...and each time the controller button asks to place it where the player looks
         uint32_t menuOpenSerial = 0; // the first drawing made since the menu was opened
+        bool gaze = false;           // gaze mode: the clock appears while the head points towards it...
+        double gazeDeg = 25.0;       // ...within this angle
     };
     struct Requests {
         bool toggle = false;
@@ -138,6 +140,7 @@ class Overlay {
     KeyRepeat m_repLeft, m_repRight;
     bool m_upWasDown = false, m_downWasDown = false, m_leftWasDown = false, m_rightWasDown = false;
     bool m_centerAsked = false;
+    GazeWatch m_gazeWatch;
     uint32_t m_recenterSeen = 0, m_placeAskSeen = 0;
     std::atomic<uint32_t> m_frames{0}; // frames the game has submitted, for the frames per second
     uint32_t m_menuShown = 0; // serial of the menu drawing now in the swapchain
@@ -169,13 +172,13 @@ struct PadTrigger {
     PadButton watched;
     bool wasDown = true;
 
-    bool poll(const PadButton& button, bool paused) {
+    // 0: nothing; 1: pressed; 2: pressed while "paused" (the press is seen, and does not count).
+    int poll(const PadButton& button, bool paused) {
         if (!button.valid()) {
             watched = PadButton();
             wasDown = true;
-            return false;
+            return 0;
         }
-        if (paused) return false;
         if (!(button == watched)) {
             watched = button;
             wasDown = true;
@@ -183,7 +186,7 @@ struct PadTrigger {
         const bool down = padButtonDown(button);
         const bool fired = down && !wasDown;
         wasDown = down;
-        return fired;
+        return fired ? (paused ? 2 : 1) : 0;
     }
 };
 
@@ -354,6 +357,7 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
                 m_placeSeq = 0;
                 m_recenterSeen = 0;
                 m_placeAskSeen = 0;
+                m_gazeWatch.reset();
             }
             m_stop = false;
             m_worker = std::thread([this] { workerMain(); });
@@ -526,8 +530,23 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         }
     }
 
+    // Gaze mode: the clock appears while the head points towards it.
+    bool looked = false;
+    if (fs.gaze && m_panel.hasContent && m_anchorValid) {
+        Pose head;
+        if (locateHead(info->displayTime, head)) {
+            const Pose panel = compose(m_anchor, poseFromPosition(fs.pos));
+            const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+            looked = m_gazeWatch.update(gazeAngleDeg(head, panel.p), fs.gazeDeg, nowMs);
+        } else {
+            m_gazeWatch.reset();
+        }
+    } else {
+        m_gazeWatch.reset();
+    }
+
     bool added = false;
-    if (fs.visible && m_panel.hasContent && m_anchorValid) {
+    if ((fs.visible || looked) && m_panel.hasContent && m_anchorValid) {
         const Pose pose = compose(m_anchor, poseFromPosition(fs.pos));
         const double mpp = kPanelMetersPerPixel * fs.sizePercent / 100.0;
         XrCompositionLayerQuad& q = m_quadPanel;
@@ -604,13 +623,16 @@ void Overlay::workerMain() {
     bool menuOpen = false, menuDrawn = false;
     MenuState menu; // the tab and the line selected; kept while the game runs
     Clock::time_point menuTouched{}, lastEdit{};
-    bool unsavedPos = false, unsavedLook = false, unsavedButton = false, unsavedAlarm = false, menuOpening = false;
+    bool unsavedPos = false, unsavedLook = false, unsavedButton = false, unsavedMode = false, unsavedAlarm = false, menuOpening = false;
     // The controller buttons of the commands, and the choice of the one that recentres from the
     // menu ("press the button").
     PadTrigger padToggle, padPlace, padMenu, padCenter, padStop, padSnooze;
     uint32_t recenterSeq = 0, placeAskSeq = 0;
     // Glance mode: the clock is shown until then.
     Clock::time_point peekUntil{};
+    // The frames of the game counted at the last look, and when the count last moved.
+    uint32_t framesSeen = 0;
+    Clock::time_point lastFrameAt{};
     FpsMeter fpsMeter;
     int utcOffset = 0;
     Clock::time_point learnStart{};
@@ -634,6 +656,12 @@ void Overlay::workerMain() {
             ini.set("general", "luminosite", std::to_string(cfg.brightness));
             ini.set("general", "fond_opacite", std::to_string(cfg.bgOpacity));
             ini.set("general", "menu_fermeture_s", std::to_string(cfg.menuCloseSeconds));
+            // How the clock is shown, only when it was chosen here.
+            if (unsavedMode) {
+                ini.set("general", "coup_oeil", cfg.peek ? "1" : "0");
+                ini.set("general", "regard", cfg.gaze ? "1" : "0");
+                ini.set("general", "regard_zone", std::to_string(cfg.gazeZone));
+            }
             // The controller button only when it was chosen here: the settings program can choose it too.
             if (unsavedButton) {
                 ini.set("general", "bouton_centrer", formatPadButton(cfg.centerButton));
@@ -651,7 +679,7 @@ void Overlay::workerMain() {
                 ini.set(sec, "repeter", cfg.alarms[i].repeat ? "1" : "0");
             }
         }
-        unsavedPos = unsavedLook = unsavedButton = unsavedAlarm = false;
+        unsavedPos = unsavedLook = unsavedButton = unsavedMode = unsavedAlarm = false;
         change(ini);
         if (!writeFileAtomic(path, ini.serialize())) logf("could not save %s", narrow(path).c_str());
         cfg.load(ini);
@@ -716,35 +744,47 @@ void Overlay::workerMain() {
         // The controller buttons of the commands do what their keys do. None counts while the menu
         // waits for the button that recentres to be pressed.
         // In the log: which command came from where, to understand a button that does something else.
-        const auto pressed = [&](PadTrigger& trigger, const PadButton& button, const char* what) {
-            if (!trigger.poll(button, menu.learning)) return false;
+        // A button that shows something counts only while the game shows its picture: pressed during
+        // a loading screen, it would open the menu or show the clock without the player seeing anything.
+        // The buttons of the alarm always count: it can be heard without a picture.
+        const uint32_t framesNow = m_frames.load(std::memory_order_relaxed);
+        if (framesNow != framesSeen) {
+            framesSeen = framesNow;
+            lastFrameAt = tick;
+        }
+        const bool gameShows = tick - lastFrameAt < std::chrono::milliseconds(500);
+        const auto buttonPressed = [&](PadTrigger& trigger, const PadButton& button, const char* what, bool needsPicture) {
+            const int press = trigger.poll(button, menu.learning || (needsPicture && !gameShows));
+            if (press == 2 && !menu.learning)
+                logf("button %d of %s (%s): ignored, the game shows nothing at the moment", button.button + 1, button.name.c_str(), what);
+            if (press != 1) return false;
             logf("button %d of %s: %s", button.button + 1, button.name.c_str(), what);
             return true;
         };
         if (req.toggle || req.ack) logf("key: show / hide%s", req.ack ? " (stops the alarm)" : "");
         if (req.menuToggle) logf("key: menu");
-        if (pressed(padToggle, cfg.toggleButton, "show / hide")) {
+        if (buttonPressed(padToggle, cfg.toggleButton, "show / hide", !ringing)) {
             if (ringing)
                 req.ack = true; // as the key: first silences a ringing alarm
             else
                 req.toggle = true;
         }
-        if (pressed(padMenu, cfg.menuButton, "menu")) req.menuToggle = true;
-        if (pressed(padStop, cfg.alarmStopButton, "stop the alarm")) req.alarmStop = true;
-        if (pressed(padSnooze, cfg.alarmSnoozeButton, "ring again later")) req.alarmSnooze = true;
-        if (pressed(padPlace, cfg.placeButton, "place here")) placeAskSeq++;
-        if (pressed(padCenter, cfg.centerButton, "centre")) recenterSeq++;
+        if (buttonPressed(padMenu, cfg.menuButton, "menu", true)) req.menuToggle = true;
+        if (buttonPressed(padStop, cfg.alarmStopButton, "stop the alarm", false)) req.alarmStop = true;
+        if (buttonPressed(padSnooze, cfg.alarmSnoozeButton, "ring again later", false)) req.alarmSnooze = true;
+        if (buttonPressed(padPlace, cfg.placeButton, "place here", true)) placeAskSeq++;
+        if (buttonPressed(padCenter, cfg.centerButton, "centre", true)) recenterSeq++;
         // The key in the game hides or shows for this session only: the next game starts as the
         // settings program says. Changing that setting takes over again at once.
         if (cfg.visible != seenVisible) {
             seenVisible = cfg.visible;
             keyUsed = false;
         }
-        // In glance mode the clock stays hidden and the same key shows it for a few seconds.
+        // In glance and gaze modes the clock stays hidden and the same key shows it for a few seconds.
         const auto glance = [&] { peekUntil = tick + std::chrono::seconds(cfg.peekSeconds); };
         const bool shown = keyUsed ? keyVisible : cfg.visible;
         if (req.toggle) {
-            if (cfg.peek) {
+            if (cfg.hiddenMode()) {
                 glance();
             } else {
                 keyUsed = true;
@@ -763,7 +803,7 @@ void Overlay::workerMain() {
             persist([&](Ini& ini) { storeAnchor(ini, game, Pose()); }); // so that a position set in this game is kept next time
         }
         if (req.place) {
-            if (cfg.peek) {
+            if (cfg.hiddenMode()) {
                 glance();
             } else if (!(keyUsed ? keyVisible : cfg.visible)) { // placing the panel also shows it
                 keyUsed = true;
@@ -779,12 +819,12 @@ void Overlay::workerMain() {
         if (req.menuToggle) {
             menuOpen = !menuOpen;
             menuTouched = tick;
-            logf("menu %s%s", menuOpen ? "opened" : "closed", cfg.peek ? " (glance mode)" : "");
+            logf("menu %s%s", menuOpen ? "opened" : "closed", cfg.gaze ? " (gaze mode)" : cfg.peek ? " (glance mode)" : "");
             if (menuOpen) {
                 menuDrawn = false;
                 menuOpening = true;
-                // Adjusting the clock also shows it (in glance mode: while the menu is open).
-                if (!cfg.peek && !(keyUsed ? keyVisible : cfg.visible)) {
+                // Adjusting the clock also shows it (in glance and gaze modes: while the menu is open).
+                if (!cfg.hiddenMode() && !(keyUsed ? keyVisible : cfg.visible)) {
                     keyUsed = true;
                     keyVisible = true;
                 }
@@ -801,6 +841,16 @@ void Overlay::workerMain() {
             }
             if (changed & kMenuLook) unsavedLook = true;
             if (changed != kMenuNothing) lastEdit = tick;
+            if (adjustModeFromMenu(menuItem(menu), req.menuTaps, cfg) & kMenuLook) {
+                unsavedLook = unsavedMode = true;
+                lastEdit = tick;
+                if (!cfg.hiddenMode()) { // "always", chosen in the headset: the clock is shown
+                    keyUsed = true;
+                    keyVisible = true;
+                }
+                static const char* const names[kShowModes] = {"always", "at a glance", "when looked at"};
+                logf("clock shown: %s%s", names[showMode(cfg)], cfg.gaze ? (cfg.gazeZone == 0 ? " (narrow zone)" : cfg.gazeZone == 2 ? " (wide zone)" : " (medium zone)") : "");
+            }
             if (adjustAlarmFromMenu(menuItem(menu), req.menuSteps, req.menuTaps, menu, cfg, now) & kMenuAlarm) {
                 unsavedAlarm = true; // applied at once (see the alarms below), saved a moment later
                 lastEdit = tick;
@@ -995,7 +1045,9 @@ void Overlay::workerMain() {
             m_frame.hasSavedAnchor = hasSavedAnchor;
             m_frame.savedAnchor = savedAnchor;
             m_frame.ready = true;
-            m_frame.visible = cfg.peek ? (menuOpen || tick < peekUntil) : (keyUsed ? keyVisible : cfg.visible);
+            m_frame.visible = cfg.hiddenMode() ? (menuOpen || tick < peekUntil) : (keyUsed ? keyVisible : cfg.visible);
+            m_frame.gaze = cfg.gaze;
+            m_frame.gazeDeg = cfg.gazeDegrees();
             m_frame.ringing = ringing;
             m_frame.ringStart = ringStart;
             m_frame.pos = cfg.positionFor(game);
