@@ -851,7 +851,7 @@ namespace HourVR
                 cmbProfile.SelectedIndex = index;
                 ShowProfileValues();
 
-                string toggle = keyToggle.Shown.Length == 0 ? "La touche « afficher / masquer »" : keyToggle.Shown;
+                string toggle = keyToggle.Shown.Length == 0 ? "la touche « afficher / masquer »" : keyToggle.Shown;
                 string place = keyPlace.Shown.Length == 0 ? "La touche « poser ici »" : keyPlace.Shown;
                 string menu = keyMenu.Shown.Length == 0 ? "La touche « menu en jeu »" : keyMenu.Shown;
                 lblAlarmHelp.Text = "Sous l'heure s'affichent la prochaine alarme et son décompte. Les alarmes sonnent pendant qu'un jeu tourne.\r\n\r\n"
