@@ -1276,6 +1276,209 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         CHECK(amber > 3000);
     }
 
+    // 8a. A line with the UTC time, in the games chosen only; a line with the frames per second.
+    std::printf("- UTC and frames per second\n");
+    auto change = [&](const std::function<void(hourvr::Ini&)>& edit) {
+        hourvr::Ini ini = readIni();
+        edit(ini);
+        writeIni(ini.serialize());
+        Sleep(700); // the settings are read again
+        submitFrame(api, mock);
+    };
+    auto panelHeight = [&] {
+        const auto* q = findQuad(mock, mock.spaceLocal);
+        return q ? q->subImage.imageRect.extent.height : 0;
+    };
+    {
+        const int plain = panelHeight();
+        CHECK(plain > 0);
+        change([](hourvr::Ini& ini) {
+            ini.set("general", "utc", "1");
+            ini.set("general", "utc_jeux", "autre.exe"); // not this game
+        });
+        Sleep(200);
+        submitFrame(api, mock);
+        CHECK(panelHeight() == plain);
+        change([](hourvr::Ini& ini) { ini.set("general", "utc_jeux", "autre.exe, Mock_Runtime_Test.exe"); });
+        CHECK(pump(api, mock, [&] { return panelHeight() > plain + 40; }));
+        const int withUtc = panelHeight();
+        if (const auto* q = findQuad(mock, mock.spaceLocal)) REQUIRE(capture(mock, *q, prefix + L"10_utc.png", shot));
+        change([](hourvr::Ini& ini) { ini.set("general", "fps", "1"); });
+        CHECK(pump(api, mock, [&] { return panelHeight() > withUtc + 30; })); // after a second of frames
+        if (const auto* q = findQuad(mock, mock.spaceLocal)) REQUIRE(capture(mock, *q, prefix + L"11_utc_fps.png", shot));
+        change([](hourvr::Ini& ini) {
+            ini.set("general", "utc", "0");
+            ini.set("general", "fps", "0");
+        });
+        CHECK(pump(api, mock, [&] { return panelHeight() == plain; }));
+    }
+
+    // 8b. Every command on a controller button. Glance mode: the clock stays hidden and the
+    //     show/hide command shows it for the chosen time.
+    std::printf("- controller buttons, glance mode\n");
+    const char* pad = "{TEST-PAD}";
+    const char* padLabel = "Volant de test";
+    auto pressPad = [&](int button) {
+        api.setPad(pad, padLabel, button);
+        for (int i = 0; i < 4; i++) {
+            submitFrame(api, mock);
+            Sleep(40);
+        }
+        api.setPad(pad, padLabel, -1);
+        for (int i = 0; i < 3; i++) {
+            submitFrame(api, mock);
+            Sleep(40);
+        }
+    };
+    auto pressKeys = [&](const int* keys) {
+        api.setKeys(keys, 2);
+        submitFrame(api, mock);
+        api.setKeys(nullptr, 0);
+        submitFrame(api, mock);
+        Sleep(150); // the worker takes the key into account
+        submitFrame(api, mock);
+    };
+    {
+        api.setPad(pad, padLabel, -1); // plugged in, nothing pressed
+        CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
+        change([](hourvr::Ini& ini) {
+            ini.set("general", "coup_oeil", "1");
+            ini.set("general", "coup_oeil_s", "2");
+        });
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) == nullptr; }));
+        // The key: shown, then hidden again by itself about two seconds later.
+        api.setKeys(toggleKey, 2);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+        const DWORD shownAt = GetTickCount();
+        api.setKeys(nullptr, 0);
+        submitFrame(api, mock);
+        Sleep(1000);
+        submitFrame(api, mock);
+        CHECK(findQuad(mock, mock.spaceLocal) != nullptr);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) == nullptr; }, 4000));
+        const DWORD glance = GetTickCount() - shownAt;
+        std::printf("  glance: %.1f s\n", glance / 1000.0);
+        CHECK(glance > 1500 && glance < 3500);
+        CHECK(readIni().get("general", "afficher_heure") == "1"); // nothing written
+        // A button of the steering wheel instead of the key.
+        change([](hourvr::Ini& ini) {
+            ini.set("general", "touche_afficher", "");
+            ini.set("general", "bouton_afficher", "{TEST-PAD}|3|Volant de test");
+            ini.set("general", "bouton_reglage", "{TEST-PAD}|4|Volant de test");
+            ini.set("general", "bouton_placer", "{TEST-PAD}|5|Volant de test");
+        });
+        pressKeys(toggleKey); // the key is no longer the one
+        CHECK(findQuad(mock, mock.spaceLocal) == nullptr);
+        api.setPad(pad, padLabel, 3);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+        api.setPad(pad, padLabel, -1);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) == nullptr; }, 4000));
+        // Glance mode off: the clock is back, and the same button hides and shows it.
+        change([](hourvr::Ini& ini) { ini.set("general", "coup_oeil", "0"); });
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+        pressPad(3);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) == nullptr; }));
+        pressPad(3);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+        // The menu on a button: opens, closes.
+        CHECK(findQuad(mock, mock.spaceView) == nullptr);
+        pressPad(4);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
+        pressPad(4);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
+        // "Place here" on a button: the clock goes where the player looks.
+        const XrCompositionLayerQuad before = findQuad(mock, mock.spaceLocal) ? *findQuad(mock, mock.spaceLocal) : XrCompositionLayerQuad{};
+        const std::string heightBefore = readIni().get(gameSec, "y_cm");
+        pressPad(5);
+        CHECK(pump(api, mock, [&] {
+            const auto* q = findQuad(mock, mock.spaceLocal);
+            return q && (std::fabs(q->pose.position.x - before.pose.position.x) > 0.01f ||
+                         std::fabs(q->pose.position.y - before.pose.position.y) > 0.01f ||
+                         std::fabs(q->pose.position.z - before.pose.position.z) > 0.01f);
+        }));
+        CHECK(pump(api, mock, [&] { return readIni().get(gameSec, "y_cm") != heightBefore; }));
+        CHECK(std::fabs(std::atof(readIni().get(gameSec, "x_cm").c_str())) < 0.11); // straight ahead of the gaze
+        change([](hourvr::Ini& ini) {
+            ini.set("general", "touche_afficher", "Ctrl+PageDown");
+            ini.set("general", "bouton_afficher", "");
+            ini.set("general", "bouton_reglage", "");
+            ini.set("general", "bouton_placer", "");
+        });
+    }
+
+    // 8c. Three alarms. A key or a button stops the one that rings, another makes it ring again later.
+    std::printf("- three alarms, stop, ring again later\n");
+    {
+        const int ctrlF7[] = {0x11, 0x76}, ctrlF8[] = {0x11, 0x77};
+        auto banner = [&] { return findQuad(mock, mock.spaceView) != nullptr; };
+        auto quietFor = [&](int ms) {
+            for (int waited = 0; waited < ms; waited += 50) {
+                submitFrame(api, mock);
+                Sleep(50);
+                if (banner()) return false;
+            }
+            return true;
+        };
+        const int plain = panelHeight();
+        change([](hourvr::Ini& ini) {
+            ini.set("alarme", "report_min", "2");
+            ini.set("alarme:2", "active", "1");
+            ini.set("alarme:2", "heure", "21:52");
+            ini.set("alarme:2", "message", "Deux");
+            ini.set("alarme:3", "active", "1");
+            ini.set("alarme:3", "heure", "21:55");
+            ini.set("alarme:3", "repeter", "1");
+            ini.set("general", "touche_alarme_arreter", "Ctrl+F7");
+            ini.set("general", "touche_alarme_reporter", "Ctrl+F8");
+            ini.set("general", "bouton_alarme_arreter", "{TEST-PAD}|8|Volant de test");
+            ini.set("general", "bouton_alarme_reporter", "{TEST-PAD}|6|Volant de test");
+        });
+        CHECK(pump(api, mock, [&] { return panelHeight() > plain + 40; })); // the next alarm and its countdown
+        CHECK(!banner());
+        // The second alarm rings; it rings once, so it switches itself off in its own section.
+        api.setTime("2026-12-05 21:52:00");
+        CHECK(pump(api, mock, banner));
+        if (const auto* q = findQuad(mock, mock.spaceView)) REQUIRE(capture(mock, *q, prefix + L"12_alarme_deux.png", shot));
+        CHECK(pump(api, mock, [&] { return readIni().get("alarme:2", "active") == "0"; }));
+        CHECK(readIni().get("alarme:3", "active") == "1");
+        CHECK(readIni().get("alarme", "active") == "0");
+        // "Ring again later" (two minutes here), with the key.
+        pressKeys(ctrlF8);
+        CHECK(pump(api, mock, [&] { return !banner(); }));
+        api.setTime("2026-12-05 21:53:30");
+        CHECK(quietFor(400));
+        api.setTime("2026-12-05 21:54:00");
+        CHECK(pump(api, mock, banner));
+        // Again, then "stop" while nothing rings: the ring planned for 21:56 is dropped.
+        pressKeys(ctrlF8);
+        CHECK(pump(api, mock, [&] { return !banner(); }));
+        pressKeys(ctrlF7);
+        // The third alarm rings at its own time; the button of the steering wheel makes it ring again later.
+        api.setTime("2026-12-05 21:55:00");
+        CHECK(pump(api, mock, banner));
+        pressPad(6);
+        CHECK(pump(api, mock, [&] { return !banner(); }));
+        CHECK(readIni().get("alarme:3", "active") == "1"); // it rings every day: it stays on
+        api.setTime("2026-12-05 21:56:00");
+        CHECK(quietFor(400)); // nothing left of the second alarm
+        api.setTime("2026-12-05 21:57:00");
+        CHECK(pump(api, mock, banner));
+        // "Stop", with the button: silent for good.
+        pressPad(8);
+        CHECK(pump(api, mock, [&] { return !banner(); }));
+        api.setTime("2026-12-05 21:59:00");
+        CHECK(quietFor(400));
+        CHECK(findQuad(mock, mock.spaceLocal) != nullptr); // none of this hides the clock
+        change([](hourvr::Ini& ini) {
+            ini.set("alarme:3", "active", "0");
+            ini.set("general", "touche_alarme_arreter", "");
+            ini.set("general", "touche_alarme_reporter", "");
+            ini.set("general", "bouton_alarme_arreter", "");
+            ini.set("general", "bouton_alarme_reporter", "");
+        });
+        api.setPad(nullptr, nullptr, -1);
+    }
+
     // 9. A runtime that refuses our layers still gets the game's frame.
     std::printf("- refused layers\n");
     mock.refuseQuads = true;

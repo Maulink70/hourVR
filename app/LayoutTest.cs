@@ -141,9 +141,10 @@ namespace HourVR
                 need.Width += 6;
                 need.Height += 4;
             }
-            else if (c is HotkeyBox)
+            else if (c is KeyOrButtonBox)
             {
-                need = TextRenderer.MeasureText("Appuie sur la touche…", c.Font);
+                // The longest of its own texts; the name of a controller may be cut, the box then shows its start.
+                need = TextRenderer.MeasureText("Appuie sur une touche ou un bouton…", c.Font);
                 need.Width += 6;
             }
             else

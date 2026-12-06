@@ -64,6 +64,9 @@ bool writeFileAtomic(const std::wstring& path, const std::string& data);
 // Clock (real, or fixed by the test hook).
 WallTime nowWall();
 void setTestTime(const char* text); // "" or null: back to the real clock
+// The local time minus UTC, in minutes, as it is now (summer time included).
+int utcOffsetMinutes();
+void setTestUtcOffset(int minutes); // used while the clock is fixed by the test hook
 std::wstring formatDate(const WallTime& t, const std::string& lang);
 std::string systemLocale();
 

@@ -23,19 +23,21 @@ struct Bitmap {
 struct PanelContent {
     std::wstring time;
     std::wstring date;  // empty: no date line
+    std::wstring utc;   // empty: no UTC line
     std::wstring alarm; // empty: no alarm line
+    std::wstring fps;   // empty: no line with the frames per second
     bool alarmRed = false;
     uint32_t textColor = 0xFFFFFF;
     int bgOpacity = 60;
     std::wstring font; // font family name
 
     bool operator==(const PanelContent& o) const {
-        return time == o.time && date == o.date && alarm == o.alarm && alarmRed == o.alarmRed && textColor == o.textColor &&
-               bgOpacity == o.bgOpacity && font == o.font;
+        return time == o.time && date == o.date && utc == o.utc && alarm == o.alarm && fps == o.fps && alarmRed == o.alarmRed &&
+               textColor == o.textColor && bgOpacity == o.bgOpacity && font == o.font;
     }
 };
 
-const int kPanelWidth = 1024, kPanelHeight = 512;
+const int kPanelWidth = 1024, kPanelHeight = 576; // room for the five lines
 const int kBannerWidth = 1024, kBannerHeight = 256;
 const int kMenuWidth = 1024, kMenuHeight = 576;
 

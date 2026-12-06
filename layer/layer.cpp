@@ -88,15 +88,18 @@ class Overlay {
         Clock::time_point ringStart{};
         Position pos;
         int sizePercent = 80;
-        Hotkey keyToggle, keyPlace, keyMenu, keyCenter;
+        Hotkey keyToggle, keyPlace, keyMenu, keyCenter, keyAlarmStop, keyAlarmSnooze;
         bool menuOpen = false;       // the adjustment menu is shown
         int menuItem = -1;           // ...and the option selected in it (-1: the row of tabs)
         uint32_t recenterSeq = 0;    // goes up each time the controller button asks to centre the clock
+        uint32_t placeAskSeq = 0;    // ...and each time the controller button asks to place it where the player looks
         uint32_t menuOpenSerial = 0; // the first drawing made since the menu was opened
     };
     struct Requests {
         bool toggle = false;
         bool ack = false;
+        bool alarmStop = false;   // the "stop the alarm" key
+        bool alarmSnooze = false; // the "ring again later" key
         bool place = false;
         bool placeIgnored = false;
         bool centered = false; // the placement is a "centre in front of me" from the menu
@@ -131,11 +134,12 @@ class Overlay {
     Chain m_panel, m_banner, m_menu;
     XrCompositionLayerQuad m_quadPanel{}, m_quadBanner{}, m_quadMenu{};
     Bitmap m_stage;
-    HotkeyTrigger m_trigToggle, m_trigPlace, m_trigMenu, m_trigCenter;
+    HotkeyTrigger m_trigToggle, m_trigPlace, m_trigMenu, m_trigCenter, m_trigAlarmStop, m_trigAlarmSnooze;
     KeyRepeat m_repLeft, m_repRight;
     bool m_upWasDown = false, m_downWasDown = false, m_leftWasDown = false, m_rightWasDown = false;
     bool m_centerAsked = false;
-    uint32_t m_recenterSeen = 0;
+    uint32_t m_recenterSeen = 0, m_placeAskSeen = 0;
+    std::atomic<uint32_t> m_frames{0}; // frames the game has submitted, for the frames per second
     uint32_t m_menuShown = 0; // serial of the menu drawing now in the swapchain
     // Where the player sits (head position and heading when the session starts). The panel's
     // position is counted from there, not from the runtime's origin, which can be anywhere.
@@ -157,6 +161,30 @@ class Overlay {
     Bitmap m_panelBmp, m_bannerBmp, m_menuBmp;
     bool m_panelDirty = false, m_bannerDirty = false, m_menuDirty = false;
     uint32_t m_menuBmpSerial = 0;
+};
+
+// A controller button watched by the worker: fires once each time it goes down. A button held
+// when the game starts, or at the moment it is chosen, does not count.
+struct PadTrigger {
+    PadButton watched;
+    bool wasDown = true;
+
+    bool poll(const PadButton& button, bool paused) {
+        if (!button.valid()) {
+            watched = PadButton();
+            wasDown = true;
+            return false;
+        }
+        if (paused) return false;
+        if (!(button == watched)) {
+            watched = button;
+            wasDown = true;
+        }
+        const bool down = padButtonDown(button);
+        const bool fired = down && !wasDown;
+        wasDown = down;
+        return fired;
+    }
 };
 
 Overlay* g_overlay = nullptr; // created on first use, never destroyed (see DllMain notes)
@@ -325,6 +353,7 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
                 m_menuBmpSerial = m_menuShown = 0;
                 m_placeSeq = 0;
                 m_recenterSeen = 0;
+                m_placeAskSeen = 0;
             }
             m_stop = false;
             m_worker = std::thread([this] { workerMain(); });
@@ -333,6 +362,7 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
         }
     }
     if (!m_ok) return false;
+    m_frames.fetch_add(1, std::memory_order_relaxed);
 
     // New drawings from the worker: at most one upload per frame.
     FrameState fs;
@@ -391,6 +421,15 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
             m_requests.ack = true; // the key first silences a ringing alarm
         else
             m_requests.toggle = true;
+    }
+    {
+        const bool stop = m_trigAlarmStop.poll(fs.keyAlarmStop, isKeyDown);
+        const bool snooze = m_trigAlarmSnooze.poll(fs.keyAlarmSnooze, isKeyDown);
+        if (stop || snooze) {
+            std::lock_guard<std::mutex> shared(m_sharedMutex);
+            if (stop) m_requests.alarmStop = true;
+            if (snooze) m_requests.alarmSnooze = true;
+        }
     }
     // The adjustment menu: its key opens and closes it; Ctrl+Up/Down go up and down (one line per
     // press), Ctrl+Left/Right change the tab or the value (for a value, a key held down repeats).
@@ -455,7 +494,10 @@ bool Overlay::buildLayers(XrSession session, const XrFrameEndInfo* info, std::ve
             m_placedPos = fs.pos = placed;
         }
     }
-    if (m_anchorValid && m_trigPlace.poll(fs.keyPlace, isKeyDown)) {
+    const bool placeKey = m_trigPlace.poll(fs.keyPlace, isKeyDown);
+    const bool placeButton = fs.placeAskSeq != m_placeAskSeen;
+    m_placeAskSeen = fs.placeAskSeq;
+    if (m_anchorValid && (placeKey || placeButton)) {
         Pose head;
         if (locateHead(info->displayTime, head)) {
             // The panel goes where the player looks; only left/right and height change. The distance
@@ -563,10 +605,14 @@ void Overlay::workerMain() {
     MenuState menu; // the tab and the line selected; kept while the game runs
     Clock::time_point menuTouched{}, lastEdit{};
     bool unsavedPos = false, unsavedLook = false, unsavedButton = false, menuOpening = false;
-    // The controller button that recentres, and its choice from the menu ("press the button").
-    bool padWasDown = true; // a button held when the game starts does not count
-    PadButton watchedButton;
-    uint32_t recenterSeq = 0;
+    // The controller buttons of the commands, and the choice of the one that recentres from the
+    // menu ("press the button").
+    PadTrigger padToggle, padPlace, padMenu, padCenter, padStop, padSnooze;
+    uint32_t recenterSeq = 0, placeAskSeq = 0;
+    // Glance mode: the clock is shown until then.
+    Clock::time_point peekUntil{};
+    FpsMeter fpsMeter;
+    int utcOffset = 0;
     Clock::time_point learnStart{};
     MenuView lastMenu;
     uint32_t menuSerial = 0, menuOpenSerial = 0;
@@ -601,7 +647,7 @@ void Overlay::workerMain() {
         stamp = fileStamp(path);
     };
 
-    Alarm alarm;
+    Alarm alarms[kAlarmCount];
     struct AlarmCfg {
         bool enabled;
         int hour, minute;
@@ -611,7 +657,8 @@ void Overlay::workerMain() {
             return enabled == o.enabled && hour == o.hour && minute == o.minute && repeat == o.repeat && ring == o.ring;
         }
     };
-    AlarmCfg appliedAlarm{false, -1, -1, false, 0};
+    AlarmCfg appliedAlarm[kAlarmCount];
+    for (AlarmCfg& applied : appliedAlarm) applied = AlarmCfg{false, -1, -1, false, 0};
     bool ringing = false;
     Clock::time_point ringStart{}, lastSound{};
     int ringHour = 0, ringMinute = 0;
@@ -644,7 +691,10 @@ void Overlay::workerMain() {
                 else logf("settings read again after a change");
             }
             first = false;
+            utcOffset = utcOffsetMinutes();
         }
+        const WallTime wall = nowWall();
+        const int64_t now = toSeconds(wall);
 
         Requests req;
         {
@@ -652,16 +702,35 @@ void Overlay::workerMain() {
             req = m_requests;
             m_requests = Requests();
         }
+        // The controller buttons of the commands do what their keys do. None counts while the menu
+        // waits for the button that recentres to be pressed.
+        if (padToggle.poll(cfg.toggleButton, menu.learning)) {
+            if (ringing)
+                req.ack = true; // as the key: first silences a ringing alarm
+            else
+                req.toggle = true;
+        }
+        if (padMenu.poll(cfg.menuButton, menu.learning)) req.menuToggle = true;
+        if (padStop.poll(cfg.alarmStopButton, menu.learning)) req.alarmStop = true;
+        if (padSnooze.poll(cfg.alarmSnoozeButton, menu.learning)) req.alarmSnooze = true;
+        if (padPlace.poll(cfg.placeButton, menu.learning)) placeAskSeq++;
+        if (padCenter.poll(cfg.centerButton, menu.learning)) recenterSeq++;
         // The key in the game hides or shows for this session only: the next game starts as the
         // settings program says. Changing that setting takes over again at once.
         if (cfg.visible != seenVisible) {
             seenVisible = cfg.visible;
             keyUsed = false;
         }
+        // In glance mode the clock stays hidden and the same key shows it for a few seconds.
+        const auto glance = [&] { peekUntil = tick + std::chrono::seconds(cfg.peekSeconds); };
         const bool shown = keyUsed ? keyVisible : cfg.visible;
         if (req.toggle) {
-            keyUsed = true;
-            keyVisible = !shown;
+            if (cfg.peek) {
+                glance();
+            } else {
+                keyUsed = true;
+                keyVisible = !shown;
+            }
         }
         if (req.anchored) {
             logf("player's place %s: x=%.2f y=%.2f z=%.2f m, heading %.0f degrees",
@@ -675,7 +744,9 @@ void Overlay::workerMain() {
             persist([&](Ini& ini) { storeAnchor(ini, game, Pose()); }); // so that a position set in this game is kept next time
         }
         if (req.place) {
-            if (!(keyUsed ? keyVisible : cfg.visible)) { // placing the panel also shows it
+            if (cfg.peek) {
+                glance();
+            } else if (!(keyUsed ? keyVisible : cfg.visible)) { // placing the panel also shows it
                 keyUsed = true;
                 keyVisible = true;
             }
@@ -692,7 +763,8 @@ void Overlay::workerMain() {
             if (menuOpen) {
                 menuDrawn = false;
                 menuOpening = true;
-                if (!(keyUsed ? keyVisible : cfg.visible)) { // adjusting the clock also shows it
+                // Adjusting the clock also shows it (in glance mode: while the menu is open).
+                if (!cfg.peek && !(keyUsed ? keyVisible : cfg.visible)) {
                     keyUsed = true;
                     keyVisible = true;
                 }
@@ -748,19 +820,6 @@ void Overlay::workerMain() {
                 menuTouched = tick; // the menu stays open while it waits
             }
         }
-        // The controller button centres the clock at any time, menu open or not.
-        if (!cfg.centerButton.valid()) {
-            watchedButton = PadButton();
-            padWasDown = true;
-        } else if (!menu.learning) {
-            if (!(cfg.centerButton == watchedButton)) { // just chosen, here or in the settings program: a press under way does not count
-                watchedButton = cfg.centerButton;
-                padWasDown = true;
-            }
-            const bool padDown = padButtonDown(cfg.centerButton);
-            if (padDown && !padWasDown) recenterSeq++;
-            padWasDown = padDown;
-        }
         // The menu closes by itself after the chosen time without a key; every key starts the count again.
         const double menuIdle = std::chrono::duration<double>(tick - menuTouched).count();
         if (menuOpen && menuIdle >= cfg.menuCloseSeconds) menuOpen = false;
@@ -773,42 +832,59 @@ void Overlay::workerMain() {
             else
                 logf("look adjusted in the game: size %d %%, brightness %d %%, background %d %%", cfg.sizePercent, cfg.brightness, cfg.bgOpacity);
         }
-        if (req.ack) alarm.acknowledge();
         if (req.republish) {
             panelDrawn = false;
             menuDrawn = false;
         }
 
-        // Alarm.
-        const WallTime wall = nowWall();
-        const int64_t now = toSeconds(wall);
-        const AlarmCfg wanted{cfg.alarmEnabled, cfg.alarmHour, cfg.alarmMinute, cfg.alarmRepeat, cfg.alarmRingSeconds};
-        if (!(wanted == appliedAlarm)) {
-            alarm.configure(wanted.enabled, wanted.hour, wanted.minute, wanted.repeat, wanted.ring, now);
-            appliedAlarm = wanted;
+        // Alarms. The show/hide key and the "stop" key silence what rings; "ring again later" too, and
+        // what rang comes back after the chosen delay. "Stop" with nothing ringing drops a ring planned that way.
+        if (req.ack || (req.alarmStop && ringing)) {
+            for (Alarm& alarm : alarms) alarm.acknowledge();
+            if (ringing) logf("alarm stopped");
+        } else if (req.alarmStop) {
+            bool dropped = false;
+            for (Alarm& alarm : alarms) {
+                dropped = dropped || alarm.snoozed();
+                alarm.cancelSnooze();
+            }
+            if (dropped) logf("alarm: the ring planned for later is dropped");
+        }
+        if (req.alarmSnooze && ringing) {
+            for (Alarm& alarm : alarms) alarm.snooze(now, cfg.snoozeMinutes);
+            logf("alarm: rings again in %d minute(s)", cfg.snoozeMinutes);
         }
         const std::string lang = resolveLanguage(cfg.language, sysLocale);
-        const Alarm::Event ev = alarm.tick(now);
-        if (ev == Alarm::Event::Started) {
-            ringing = true;
-            ringStart = tick;
-            lastSound = Clock::time_point{};
-            ringHour = alarm.hour();
-            ringMinute = alarm.minute();
-            Bitmap banner;
-            if (renderBanner(widen(bannerText(lang, ringHour, ringMinute, cfg.alarmMessage)), widen(cfg.font), m_pixelFormat, banner)) {
-                std::lock_guard<std::mutex> shared(m_sharedMutex);
-                m_bannerBmp = std::move(banner);
-                m_bannerDirty = true;
+        for (int i = 0; i < kAlarmCount; i++) {
+            const AlarmSetting& set = cfg.alarms[i];
+            const AlarmCfg wanted{set.enabled, set.hour, set.minute, set.repeat, cfg.alarmRingSeconds};
+            if (!(wanted == appliedAlarm[i])) {
+                alarms[i].configure(wanted.enabled, wanted.hour, wanted.minute, wanted.repeat, wanted.ring, now);
+                appliedAlarm[i] = wanted;
             }
-            logf("alarm %02d:%02d rings", ringHour, ringMinute);
-        } else if (ev == Alarm::Event::Stopped) {
-            ringing = false;
-        }
-        if (alarm.takeDisableRequest()) {
-            // An alarm that rings once switches itself off in the settings.
-            persist([&](Ini& ini) { ini.set("alarme", "active", "0"); });
-            appliedAlarm.enabled = false;
+            const Alarm::Event ev = alarms[i].tick(now);
+            if (ev == Alarm::Event::Started) {
+                ringing = true;
+                ringStart = tick;
+                lastSound = Clock::time_point{};
+                ringHour = alarms[i].hour();
+                ringMinute = alarms[i].minute();
+                Bitmap banner;
+                if (renderBanner(widen(bannerText(lang, ringHour, ringMinute, set.message)), widen(cfg.font), m_pixelFormat, banner)) {
+                    std::lock_guard<std::mutex> shared(m_sharedMutex);
+                    m_bannerBmp = std::move(banner);
+                    m_bannerDirty = true;
+                }
+                logf("alarm %d (%02d:%02d) rings", i + 1, ringHour, ringMinute);
+            } else if (ev == Alarm::Event::Stopped) {
+                ringing = false;
+                for (const Alarm& other : alarms) ringing = ringing || other.ringing();
+            }
+            if (alarms[i].takeDisableRequest()) {
+                // An alarm that rings once switches itself off in the settings.
+                persist([&](Ini& ini) { ini.set(alarmSection(i), "active", "0"); });
+                appliedAlarm[i].enabled = false;
+            }
         }
         if (ringing && cfg.alarmSound && tick - lastSound > std::chrono::seconds(3)) {
             lastSound = tick;
@@ -819,13 +895,28 @@ void Overlay::workerMain() {
         PanelContent content;
         content.time = widen(formatClock(wall, cfg.format24h));
         if (cfg.showDate) content.date = formatDate(wall, cfg.language);
+        if (cfg.utcFor(game)) content.utc = widen(utcLine(wall, utcOffset));
         if (ringing) {
             char hm[16];
             std::snprintf(hm, sizeof(hm), " %02d:%02d", ringHour, ringMinute);
             content.alarm = widen(alarmLabel(lang) + hm);
             content.alarmRed = true;
-        } else if (alarm.enabled()) {
-            content.alarm = widen(alarmLine(lang, alarm.hour(), alarm.minute(), alarm.secondsRemaining(now)));
+        } else {
+            // Of the three alarms, the one that rings next (a "ring again later" included).
+            int64_t next = 0;
+            for (const Alarm& alarm : alarms) {
+                const int64_t at = alarm.nextAt();
+                if (at != 0 && (next == 0 || at < next)) next = at;
+            }
+            if (next != 0) {
+                const WallTime when = fromSeconds(next);
+                content.alarm = widen(alarmLine(lang, when.hour, when.minute, std::max<int64_t>(0, next - now)));
+            }
+        }
+        {
+            const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(tick.time_since_epoch()).count();
+            const int fps = fpsMeter.update(m_frames.load(std::memory_order_relaxed), nowMs);
+            if (cfg.showFps && fps > 0) content.fps = widen(fpsLine(fps));
         }
         content.textColor = dimColor(cfg.textColor, cfg.brightness);
         content.bgOpacity = cfg.bgOpacity;
@@ -875,7 +966,7 @@ void Overlay::workerMain() {
             m_frame.hasSavedAnchor = hasSavedAnchor;
             m_frame.savedAnchor = savedAnchor;
             m_frame.ready = true;
-            m_frame.visible = keyUsed ? keyVisible : cfg.visible;
+            m_frame.visible = cfg.peek ? (menuOpen || tick < peekUntil) : (keyUsed ? keyVisible : cfg.visible);
             m_frame.ringing = ringing;
             m_frame.ringStart = ringStart;
             m_frame.pos = cfg.positionFor(game);
@@ -893,6 +984,9 @@ void Overlay::workerMain() {
             m_frame.keyPlace = cfg.keyPlace;
             m_frame.keyMenu = cfg.keyMenu;
             m_frame.keyCenter = cfg.keyCenter;
+            m_frame.keyAlarmStop = cfg.keyAlarmStop;
+            m_frame.keyAlarmSnooze = cfg.keyAlarmSnooze;
+            m_frame.placeAskSeq = placeAskSeq;
             m_frame.menuOpen = menuOpen;
             m_frame.menuItem = menuOpen ? menuItem(menu) : -1;
             m_frame.recenterSeq = recenterSeq;
@@ -1068,6 +1162,7 @@ __declspec(dllexport) XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(con
 __declspec(dllexport) void hourvr_test_set_time(const char* text) { setTestTime(text); }
 __declspec(dllexport) void hourvr_test_set_keys(const int* vks, int count) { setTestKeys(vks, count); }
 __declspec(dllexport) void hourvr_test_set_pad(const char* device, const char* name, int button) { setTestPad(device, name, button); }
+__declspec(dllexport) void hourvr_test_set_utc_offset(int minutes) { setTestUtcOffset(minutes); }
 
 // For the settings program, which loads this file to let the player choose the "centre" button by
 // pressing it: the controllers are read here and nowhere else, so both sides name them the same way.

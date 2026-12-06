@@ -107,14 +107,38 @@ struct Position {
     }
 };
 
+// One alarm. There are kAlarmCount of them: the first in the section "alarme", the others in
+// "alarme:2", "alarme:3".
+const int kAlarmCount = 3;
+struct AlarmSetting {
+    bool enabled = false;
+    int hour = 22;
+    int minute = 30;
+    bool repeat = false; // ring every day instead of once
+    std::string message;
+};
+std::string alarmSection(int index); // 0 -> "alarme", 1 -> "alarme:2"...
+
 struct Config {
     bool visible = true;           // shown when a game starts; the key in the game only hides it for that session
-    Hotkey keyToggle{true, false, false, 0x22}; // Ctrl+PageDown
+    // Each command of the player: a keyboard key or a button of a game controller (steering wheel,
+    // joystick, button box...), chosen in the settings program.
+    Hotkey keyToggle{true, false, false, 0x22}; // Ctrl+PageDown: show / hide (a glance, in glance mode)
     Hotkey keyPlace{true, false, false, 0x6B};  // Ctrl+Add (numeric keypad +)
     Hotkey keyMenu{true, false, false, 0x6D};   // Ctrl+Subtract (numeric keypad -): the adjustment menu in the headset
-    Hotkey keyCenter;                           // keyboard key that puts the clock back in front of the player (none unless chosen)
+    Hotkey keyCenter;                           // puts the clock back in front of the player (none unless chosen)
+    Hotkey keyAlarmStop;                        // stops the alarm that rings (none unless chosen)
+    Hotkey keyAlarmSnooze;                      // the alarm that rings will ring again later (none unless chosen)
+    PadButton toggleButton, placeButton, menuButton, centerButton, alarmStopButton, alarmSnoozeButton;
     int menuCloseSeconds = 15;                  // the menu closes by itself after this long without a key (3..99)
-    PadButton centerButton;                     // controller button that puts the clock back in front of the player
+    // Glance mode: the clock stays hidden and the show/hide command shows it for a few seconds.
+    bool peek = false;
+    int peekSeconds = 5; // 2..30
+    // A line with the UTC time under the clock, in every game or in the games listed
+    // (lower-case exe names separated by commas; empty or "*": every game).
+    bool showUtc = false;
+    std::string utcGames;
+    bool showFps = false; // a line with the frames per second of the game
     bool format24h = true;
     bool showDate = true;
     uint32_t textColor = 0xFFFFFF; // 0xRRGGBB
@@ -124,18 +148,16 @@ struct Config {
     std::string font = "Bahnschrift"; // font family (DIN style, easy to read)
     std::string language;          // "", "fr", "it", "en"
 
-    bool alarmEnabled = false;
-    int alarmHour = 22;
-    int alarmMinute = 30;
-    bool alarmRepeat = false; // ring every day instead of once
+    AlarmSetting alarms[kAlarmCount];
     bool alarmSound = true;
     int alarmRingSeconds = 60;
-    std::string alarmMessage;
+    int snoozeMinutes = 10; // "ring again later": after this long (1..60)
 
     Position defaultPos;
     std::map<std::string, Position> gamePos; // key: lower-case exe name
 
     const Position& positionFor(const std::string& game) const;
+    bool utcFor(const std::string& game) const; // the UTC line is shown in this game
 
     void load(const Ini& ini);
     void store(Ini& ini) const; // writes every known key (unknown keys are left alone)
@@ -157,6 +179,22 @@ bool parseWallTime(const std::string& text, WallTime& out); // "YYYY-MM-DD HH:MM
 
 std::string formatClock(const WallTime& t, bool format24h);
 std::string formatCountdown(int64_t seconds); // "43:12" or "1:02:05"
+// "14:32 UTC" for the local time "local" and the offset of the local time from UTC, in minutes.
+std::string utcLine(const WallTime& local, int offsetMinutes);
+std::string fpsLine(int fps); // "90 FPS"
+
+// Frames per second from a count of frames read now and then: the rate over the last second or so.
+class FpsMeter {
+  public:
+    // "frames": frames counted since the start; "nowMs": a steady clock. Returns the rate, 0 until known.
+    int update(uint32_t frames, int64_t nowMs);
+
+  private:
+    bool m_started = false;
+    uint32_t m_frames = 0;
+    int64_t m_since = 0;
+    int m_fps = 0;
+};
 
 class Alarm {
   public:
@@ -166,9 +204,16 @@ class Alarm {
     void configure(bool enabled, int hour, int minute, bool repeat, int ringSeconds, int64_t now);
     Event tick(int64_t now);
     void acknowledge(); // stops the ringing
+    // "Ring again later": stops the ringing and rings once more in "minutes", whatever the settings
+    // become meanwhile. Does nothing when the alarm is not ringing.
+    void snooze(int64_t now, int minutes);
+    void cancelSnooze();
 
     bool enabled() const { return m_enabled; }
     bool ringing() const { return m_ringing; }
+    bool snoozed() const { return m_snoozeAt != 0; }
+    // When it rings next (the "ring again later" included), 0 when nothing is planned.
+    int64_t nextAt() const;
     int64_t secondsRemaining(int64_t now) const; // until the next ring
     int hour() const { return m_hour; }
     int minute() const { return m_minute; }
@@ -185,6 +230,7 @@ class Alarm {
     int64_t m_ringStart = 0;
     bool m_disableRequest = false;
     bool m_pendingStop = false;
+    int64_t m_snoozeAt = 0;
 };
 
 // ---------------------------------------------------------------------------------------------

@@ -45,20 +45,23 @@ namespace HourVR
         private Label lblState;
         private Button btnUpdate;
         // Display tab
-        private CheckBox chkVisible, chkDate, chk24h;
-        private HotkeyBox keyToggle, keyPlace, keyMenu;
-        private KeyOrButtonBox keyCenter;
+        private CheckBox chkVisible, chkDate, chk24h, chkPeek, chkUtc, chkFps;
+        private KeyOrButtonBox keyToggle, keyPlace, keyMenu, keyCenter, keyAlarmStop, keyAlarmSnooze;
+        private readonly List<KeyValuePair<KeyOrButtonBox, string>> commands = new List<KeyValuePair<KeyOrButtonBox, string>>();
+        private NumericUpDown numPeek;
+        private Label lblUtcGames;
         private TrackBar trkSize, trkBrightness, trkBackground;
         private Label lblSize, lblBrightness, lblBackground;
         private Button btnColor;
         private ComboBox cmbFont;
         private PreviewPanel preview;
         // Alarm tab
-        private CheckBox chkAlarm, chkSound, chkRepeat;
-        private DateTimePicker dtAlarm;
+        private readonly CheckBox[] chkAlarms = new CheckBox[Settings.AlarmCount], chkDaily = new CheckBox[Settings.AlarmCount];
+        private readonly DateTimePicker[] dtAlarms = new DateTimePicker[Settings.AlarmCount];
+        private readonly TextBox[] txtMessages = new TextBox[Settings.AlarmCount];
+        private CheckBox chkSound;
         private Label lblCountdown, lblAlarmHelp;
-        private TextBox txtMessage;
-        private NumericUpDown numRing;
+        private NumericUpDown numRing, numSnooze;
         // Position tab
         private ComboBox cmbProfile;
         private Button btnDeleteProfile;
@@ -76,7 +79,7 @@ namespace HourVR
 
         // The window is laid out in the pixels of a screen at 100 %, then enlarged as a whole by the
         // scale Windows uses for text (125 %, 150 %...), so boxes and text always grow together.
-        private static readonly Size DesignSize = new Size(500, 630);
+        private static readonly Size DesignSize = new Size(500, 660);
         private readonly float scale;
         private readonly float fontScale; // 1, except in the layout test, which imitates other screens
 
@@ -135,13 +138,13 @@ namespace HourVR
 
             SuspendLayout();
             BuildHeader();
-            tabs = new TabControl { Location = new Point(12, 70), Size = new Size(476, 524) };
+            tabs = new TabControl { Location = new Point(12, 70), Size = new Size(476, 554) };
             tabs.TabPages.Add(BuildDisplayTab());
             tabs.TabPages.Add(BuildAlarmTab());
             tabs.TabPages.Add(BuildPositionTab());
             tabs.TabPages.Add(BuildProgramTab());
             Controls.Add(tabs);
-            lblStatus = new Label { Location = new Point(14, 602), Size = new Size(472, 20), ForeColor = SystemColors.GrayText, AutoEllipsis = true };
+            lblStatus = new Label { Location = new Point(14, 632), Size = new Size(472, 20), ForeColor = SystemColors.GrayText, AutoEllipsis = true };
             Controls.Add(lblStatus);
             ScaleAll(this);
             ClientSize = WantedClientSize;
@@ -234,6 +237,43 @@ namespace HourVR
             return label;
         }
 
+        /// <summary>
+        /// A command of the game, to put on a keyboard key or on a button of a steering wheel, a joystick...
+        /// "what" names it in the messages ("Touche « centrer »").
+        /// </summary>
+        private KeyOrButtonBox CommandBox(TabPage page, int y, string keyName, string buttonName, string what)
+        {
+            var box = new KeyOrButtonBox { Location = new Point(184, y), Size = new Size(268, 23) };
+            box.ValueChanged += delegate
+            {
+                Mutate(delegate (IniFile file)
+                {
+                    file.Set(Settings.General, keyName, box.Hotkey);
+                    file.Set(Settings.General, buttonName, box.Button);
+                });
+            };
+            box.Taken += delegate
+            {
+                string shown = box.Shown;
+                if (shown.Length == 0)
+                {
+                    SetStatus(what + " : aucune.");
+                    return;
+                }
+                // The same key or button on two commands: both would act at once.
+                foreach (KeyValuePair<KeyOrButtonBox, string> other in commands)
+                {
+                    if (other.Key == box || other.Key.Hotkey != box.Hotkey || other.Key.Button != box.Button) continue;
+                    SetStatus("Attention : " + shown + " sert déjà à " + other.Value + ". Les deux agiront ensemble.");
+                    return;
+                }
+                SetStatus(what + " enregistrée : " + shown + ".");
+            };
+            page.Controls.Add(box);
+            commands.Add(new KeyValuePair<KeyOrButtonBox, string>(box, what));
+            return box;
+        }
+
         private TabPage BuildDisplayTab()
         {
             var page = new TabPage("Affichage") { BackColor = SystemColors.Window };
@@ -242,14 +282,24 @@ namespace HourVR
             chkVisible = new CheckBox { Text = "Afficher l'heure dès le lancement du jeu", Location = new Point(16, y), AutoSize = true };
             chkVisible.CheckedChanged += delegate { Change(Settings.General, "afficher_heure", chkVisible.Checked ? "1" : "0"); };
             page.Controls.Add(chkVisible);
-            y += 32;
+            y += 30;
 
             Caption(page, "Touche afficher / masquer", y);
-            keyToggle = new HotkeyBox { Location = new Point(184, y), Size = new Size(150, 23) };
-            keyToggle.HotkeyChanged += delegate { Change(Settings.General, "touche_afficher", keyToggle.Hotkey); };
-            page.Controls.Add(keyToggle);
-            Hint(page, "clique, puis appuie", 342, y);
-            y += 34;
+            keyToggle = CommandBox(page, y, "touche_afficher", "bouton_afficher", "Touche « afficher / masquer »");
+            y += 32;
+
+            // Glance mode: the clock stays hidden, the key above shows it for a few seconds.
+            chkPeek = new CheckBox { Text = "Mode coup d'œil", Location = new Point(16, y), AutoSize = true };
+            chkPeek.CheckedChanged += delegate { Change(Settings.General, "coup_oeil", chkPeek.Checked ? "1" : "0"); };
+            page.Controls.Add(chkPeek);
+            numPeek = new NumericUpDown { Location = new Point(184, y), Size = new Size(50, 23), Minimum = 2, Maximum = 30 };
+            numPeek.ValueChanged += delegate
+            {
+                Change(Settings.General, "coup_oeil_s", ((int)numPeek.Value).ToString(CultureInfo.InvariantCulture));
+            };
+            page.Controls.Add(numPeek);
+            Hint(page, "s : heure cachée, la touche la montre", 240, y);
+            y += 30;
 
             chkDate = new CheckBox { Text = "Afficher la date", Location = new Point(16, y), AutoSize = true };
             chkDate.CheckedChanged += delegate { Change(Settings.General, "afficher_date", chkDate.Checked ? "1" : "0"); };
@@ -257,7 +307,21 @@ namespace HourVR
             chk24h = new CheckBox { Text = "Format 24 heures", Location = new Point(184, y), AutoSize = true };
             chk24h.CheckedChanged += delegate { Change(Settings.General, "format_24h", chk24h.Checked ? "1" : "0"); };
             page.Controls.Add(chk24h);
-            y += 34;
+            chkFps = new CheckBox { Text = "Images/s (FPS)", Location = new Point(330, y), AutoSize = true };
+            chkFps.CheckedChanged += delegate { Change(Settings.General, "fps", chkFps.Checked ? "1" : "0"); };
+            page.Controls.Add(chkFps);
+            y += 30;
+
+            // The UTC time on a second line, in every game or in the games chosen.
+            chkUtc = new CheckBox { Text = "Afficher l'heure UTC", Location = new Point(16, y), AutoSize = true };
+            chkUtc.CheckedChanged += delegate { Change(Settings.General, "utc", chkUtc.Checked ? "1" : "0"); };
+            page.Controls.Add(chkUtc);
+            var utcGames = new Button { Text = "Jeux…", Location = new Point(184, y - 2), Size = new Size(64, 25) };
+            utcGames.Click += delegate { ChooseUtcGames(); };
+            page.Controls.Add(utcGames);
+            lblUtcGames = new Label { Location = new Point(254, y + 4), Size = new Size(198, 18), ForeColor = SystemColors.GrayText, AutoEllipsis = true };
+            page.Controls.Add(lblUtcGames);
+            y += 32;
 
             Caption(page, "Taille des caractères", y);
             // AutoSize goes off before the size is given: while it is on, Windows imposes its own height,
@@ -275,7 +339,7 @@ namespace HourVR
             page.Controls.Add(trkSize);
             lblSize = new Label { Location = new Point(402, y + 4), AutoSize = true };
             page.Controls.Add(lblSize);
-            y += 46;
+            y += 44;
 
             Caption(page, "Couleur des caractères", y);
             btnColor = new Button { Location = new Point(184, y - 1), Size = new Size(58, 26), FlatStyle = FlatStyle.Flat };
@@ -295,7 +359,7 @@ namespace HourVR
                 page.Controls.Add(swatch);
                 x += 30;
             }
-            y += 36;
+            y += 34;
 
             Caption(page, "Luminosité des caractères", y);
             trkBrightness = new TrackBar
@@ -311,7 +375,7 @@ namespace HourVR
             page.Controls.Add(trkBrightness);
             lblBrightness = new Label { Location = new Point(402, y + 4), AutoSize = true };
             page.Controls.Add(lblBrightness);
-            y += 46;
+            y += 44;
 
             Caption(page, "Police", y);
             cmbFont = new ComboBox { Location = new Point(184, y), Size = new Size(214, 23), DropDownStyle = ComboBoxStyle.DropDownList };
@@ -331,7 +395,7 @@ namespace HourVR
                 if (cmbFont.SelectedItem != null) Change(Settings.General, "police", (string)cmbFont.SelectedItem);
             };
             page.Controls.Add(cmbFont);
-            y += 34;
+            y += 32;
 
             Caption(page, "Fond sombre", y);
             trkBackground = new TrackBar
@@ -347,11 +411,11 @@ namespace HourVR
             page.Controls.Add(trkBackground);
             lblBackground = new Label { Location = new Point(402, y + 4), AutoSize = true };
             page.Controls.Add(lblBackground);
-            y += 46;
+            y += 44;
 
             Hint(page, "Aperçu (la taille réelle se juge dans le casque)", 14, y - 4);
             y += 20;
-            preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 104), BorderStyle = BorderStyle.FixedSingle };
+            preview = new PreviewPanel { Location = new Point(16, y), Size = new Size(436, 112), BorderStyle = BorderStyle.FixedSingle };
             page.Controls.Add(preview);
             return page;
         }
@@ -359,23 +423,41 @@ namespace HourVR
         private TabPage BuildAlarmTab()
         {
             var page = new TabPage("Alarme") { BackColor = SystemColors.Window };
-            int y = 14;
+            int y = 12;
 
-            chkAlarm = new CheckBox { Text = "Alarme active", Location = new Point(16, y), AutoSize = true };
-            chkAlarm.CheckedChanged += delegate { Change(Settings.Alarm, "active", chkAlarm.Checked ? "1" : "0"); };
-            page.Controls.Add(chkAlarm);
-            y += 34;
-
-            Caption(page, "Heure de l'alarme", y);
-            dtAlarm = new DateTimePicker
+            Hint(page, "Heure", 110, y - 4);
+            Hint(page, "Message (facultatif)", 300, y - 4);
+            y += 20;
+            for (int i = 0; i < Settings.AlarmCount; i++)
             {
-                Location = new Point(184, y), Size = new Size(80, 23), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true,
-            };
-            dtAlarm.ValueChanged += delegate { Change(Settings.Alarm, "heure", dtAlarm.Value.ToString("HH:mm", CultureInfo.InvariantCulture)); };
-            page.Controls.Add(dtAlarm);
-            y += 36;
+                int index = i;
+                string section = Settings.AlarmSection(i);
+                chkAlarms[i] = new CheckBox { Text = "Alarme " + (i + 1), Location = new Point(16, y + 1), AutoSize = true };
+                chkAlarms[i].CheckedChanged += delegate { Change(section, "active", chkAlarms[index].Checked ? "1" : "0"); };
+                page.Controls.Add(chkAlarms[i]);
+                dtAlarms[i] = new DateTimePicker
+                {
+                    Location = new Point(110, y), Size = new Size(66, 23), Format = DateTimePickerFormat.Custom, CustomFormat = "HH:mm", ShowUpDown = true,
+                };
+                dtAlarms[i].ValueChanged += delegate
+                {
+                    Change(section, "heure", dtAlarms[index].Value.ToString("HH:mm", CultureInfo.InvariantCulture));
+                };
+                page.Controls.Add(dtAlarms[i]);
+                chkDaily[i] = new CheckBox { Text = "tous les jours", Location = new Point(186, y + 1), AutoSize = true };
+                chkDaily[i].CheckedChanged += delegate { Change(section, "repeter", chkDaily[index].Checked ? "1" : "0"); };
+                page.Controls.Add(chkDaily[i]);
+                txtMessages[i] = new TextBox { Location = new Point(300, y), Size = new Size(152, 23), MaxLength = 40 };
+                txtMessages[i].TextChanged += delegate
+                {
+                    Change(section, "message", txtMessages[index].Text.Replace("\r", " ").Replace("\n", " ").Trim());
+                };
+                page.Controls.Add(txtMessages[i]);
+                y += 30;
+            }
+            y += 6;
 
-            Caption(page, "Ou sonner dans", y);
+            Caption(page, "Sonner dans", y);
             int x = 184;
             foreach (int minutes in new[] { 15, 30, 60, 90, 120 })
             {
@@ -386,34 +468,39 @@ namespace HourVR
                 page.Controls.Add(button);
                 x += 55;
             }
-            y += 38;
+            y += 36;
 
-            lblCountdown = new Label { Location = new Point(184, y), AutoSize = true, Font = new Font("Segoe UI Semibold", 10f * fontScale) };
+            lblCountdown = new Label { Location = new Point(16, y), AutoSize = true, Font = new Font("Segoe UI Semibold", 10f * fontScale) };
             page.Controls.Add(lblCountdown);
-            y += 36;
-
-            Caption(page, "Message (facultatif)", y);
-            txtMessage = new TextBox { Location = new Point(184, y), Size = new Size(268, 23), MaxLength = 40 };
-            txtMessage.TextChanged += delegate { Change(Settings.Alarm, "message", txtMessage.Text.Replace("\r", " ").Replace("\n", " ").Trim()); };
-            page.Controls.Add(txtMessage);
-            y += 36;
+            y += 32;
 
             chkSound = new CheckBox { Text = "Jouer un son", Location = new Point(16, y), AutoSize = true };
             chkSound.CheckedChanged += delegate { Change(Settings.Alarm, "son", chkSound.Checked ? "1" : "0"); };
             page.Controls.Add(chkSound);
-            chkRepeat = new CheckBox { Text = "Répéter tous les jours", Location = new Point(184, y), AutoSize = true };
-            chkRepeat.CheckedChanged += delegate { Change(Settings.Alarm, "repeter", chkRepeat.Checked ? "1" : "0"); };
-            page.Controls.Add(chkRepeat);
-            y += 34;
+            y += 30;
 
             Caption(page, "Durée de la sonnerie", y);
             numRing = new NumericUpDown { Location = new Point(184, y), Size = new Size(70, 23), Minimum = 5, Maximum = 600, Increment = 5 };
             numRing.ValueChanged += delegate { Change(Settings.Alarm, "duree_s", ((int)numRing.Value).ToString(CultureInfo.InvariantCulture)); };
             page.Controls.Add(numRing);
             Hint(page, "secondes", 262, y);
-            y += 44;
+            y += 32;
 
-            lblAlarmHelp = new Label { Location = new Point(16, y), Size = new Size(436, 130), ForeColor = SystemColors.GrayText };
+            // In the game: a key or a button that stops the alarm, another that makes it ring again later.
+            Caption(page, "Arrêter l'alarme", y);
+            keyAlarmStop = CommandBox(page, y, "touche_alarme_arreter", "bouton_alarme_arreter", "Touche « arrêter l'alarme »");
+            y += 31;
+            Caption(page, "Répéter l'alarme", y);
+            keyAlarmSnooze = CommandBox(page, y, "touche_alarme_reporter", "bouton_alarme_reporter", "Touche « répéter l'alarme »");
+            y += 31;
+            Caption(page, "Répéter après", y);
+            numSnooze = new NumericUpDown { Location = new Point(184, y), Size = new Size(70, 23), Minimum = 1, Maximum = 60 };
+            numSnooze.ValueChanged += delegate { Change(Settings.Alarm, "report_min", ((int)numSnooze.Value).ToString(CultureInfo.InvariantCulture)); };
+            page.Controls.Add(numSnooze);
+            Hint(page, "minutes", 262, y);
+            y += 38;
+
+            lblAlarmHelp = new Label { Location = new Point(16, y), Size = new Size(436, 136), ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblAlarmHelp);
             return page;
         }
@@ -441,10 +528,17 @@ namespace HourVR
             int y = 14;
 
             Caption(page, "Réglage pour", y);
-            cmbProfile = new ComboBox { Location = new Point(184, y), Size = new Size(180, 23), DropDownStyle = ComboBoxStyle.DropDownList };
+            cmbProfile = new ComboBox
+            {
+                Location = new Point(104, y), Size = new Size(170, 23), DropDownStyle = ComboBoxStyle.DropDownList, DropDownWidth = 240,
+            };
             cmbProfile.SelectedIndexChanged += delegate { ShowProfile(); };
             page.Controls.Add(cmbProfile);
-            btnDeleteProfile = new Button { Text = "Supprimer", Location = new Point(372, y - 1), Size = new Size(80, 25) };
+            // The position shown, copied to other games in one go.
+            var copy = new Button { Text = "Copier vers…", Location = new Point(278, y - 1), Size = new Size(92, 25) };
+            copy.Click += delegate { CopyPosition(); };
+            page.Controls.Add(copy);
+            btnDeleteProfile = new Button { Text = "Supprimer", Location = new Point(374, y - 1), Size = new Size(78, 25) };
             btnDeleteProfile.Click += delegate { DeleteProfile(); };
             page.Controls.Add(btnDeleteProfile);
             y += 28;
@@ -456,21 +550,7 @@ namespace HourVR
             y += 31;
             // The key, or the button of the steering wheel, that puts the clock back in front of the player in the game.
             Caption(page, "Touche « centrer »", y);
-            keyCenter = new KeyOrButtonBox { Location = new Point(184, y), Size = new Size(268, 23) };
-            keyCenter.ValueChanged += delegate
-            {
-                Mutate(delegate (IniFile file)
-                {
-                    file.Set(Settings.General, "touche_centrer", keyCenter.Hotkey);
-                    file.Set(Settings.General, "bouton_centrer", keyCenter.Button);
-                });
-            };
-            keyCenter.Taken += delegate
-            {
-                string shown = keyCenter.Shown;
-                SetStatus(shown.Length == 0 ? "Touche « centrer » : aucune." : "Touche « centrer » enregistrée : " + shown + ".");
-            };
-            page.Controls.Add(keyCenter);
+            keyCenter = CommandBox(page, y, "touche_centrer", "bouton_centrer", "Touche « centrer »");
             y += 31;
             numY = PositionField(page, "Hauteur", "cm", "0 = hauteur des yeux", y, -300, 300, "y_cm");
             y += 32;
@@ -492,10 +572,7 @@ namespace HourVR
             y += 38;
 
             Caption(page, "Touche « menu en jeu »", y);
-            keyMenu = new HotkeyBox { Location = new Point(184, y), Size = new Size(150, 23) };
-            keyMenu.HotkeyChanged += delegate { Change(Settings.General, "touche_reglage", keyMenu.Hotkey); };
-            page.Controls.Add(keyMenu);
-            Hint(page, "clique, puis appuie", 342, y);
+            keyMenu = CommandBox(page, y, "touche_reglage", "bouton_reglage", "Touche « menu en jeu »");
             y += 29;
 
             Caption(page, "Fermeture du menu", y);
@@ -509,12 +586,10 @@ namespace HourVR
             y += 29;
 
             Caption(page, "Touche « poser ici »", y);
-            keyPlace = new HotkeyBox { Location = new Point(184, y), Size = new Size(150, 23) };
-            keyPlace.HotkeyChanged += delegate { Change(Settings.General, "touche_placer", keyPlace.Hotkey); };
-            page.Controls.Add(keyPlace);
+            keyPlace = CommandBox(page, y, "touche_placer", "bouton_placer", "Touche « poser ici »");
             y += 30;
 
-            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 86), ForeColor = SystemColors.GrayText };
+            lblPlaceHelp = new Label { Location = new Point(16, y), Size = new Size(436, 112), ForeColor = SystemColors.GrayText };
             page.Controls.Add(lblPlaceHelp);
             return page;
         }
@@ -708,10 +783,22 @@ namespace HourVR
             try
             {
                 chkVisible.Checked = ini.GetBool(Settings.General, "afficher_heure", true);
-                keyToggle.Hotkey = ini.Get(Settings.General, "touche_afficher", Settings.DefaultToggleKey);
-                keyPlace.Hotkey = ini.Get(Settings.General, "touche_placer", Settings.DefaultPlaceKey);
+                keyToggle.SetValue(ini.Get(Settings.General, "touche_afficher", Settings.DefaultToggleKey), ini.Get(Settings.General, "bouton_afficher", ""));
+                keyPlace.SetValue(ini.Get(Settings.General, "touche_placer", Settings.DefaultPlaceKey), ini.Get(Settings.General, "bouton_placer", ""));
                 keyCenter.SetValue(ini.Get(Settings.General, "touche_centrer", ""), ini.Get(Settings.General, "bouton_centrer", ""));
-                keyMenu.Hotkey = ini.Get(Settings.General, "touche_reglage", Settings.DefaultMenuKey);
+                keyMenu.SetValue(ini.Get(Settings.General, "touche_reglage", Settings.DefaultMenuKey), ini.Get(Settings.General, "bouton_reglage", ""));
+                keyAlarmStop.SetValue(ini.Get(Settings.General, "touche_alarme_arreter", ""), ini.Get(Settings.General, "bouton_alarme_arreter", ""));
+                keyAlarmSnooze.SetValue(ini.Get(Settings.General, "touche_alarme_reporter", ""), ini.Get(Settings.General, "bouton_alarme_reporter", ""));
+                chkPeek.Checked = ini.GetBool(Settings.General, "coup_oeil", false);
+                numPeek.Value = ini.GetInt(Settings.General, "coup_oeil_s", 5, 2, 30);
+                chkVisible.Enabled = !chkPeek.Checked; // in glance mode the clock always starts hidden
+                chkFps.Checked = ini.GetBool(Settings.General, "fps", false);
+                chkUtc.Checked = ini.GetBool(Settings.General, "utc", false);
+                List<string> utcGames = Settings.SplitGames(ini.Get(Settings.General, "utc_jeux", ""));
+                utcGames.Remove("*");
+                lblUtcGames.Text = ini.Get(Settings.General, "utc_jeux", "").Contains("*") || utcGames.Count == 0
+                    ? "dans tous les jeux"
+                    : "dans : " + string.Join(", ", utcGames.ToArray());
                 numMenuClose.Value = ini.GetInt(Settings.General, "menu_fermeture_s", 15, 3, 99);
                 chkDate.Checked = ini.GetBool(Settings.General, "afficher_date", true);
                 chk24h.Checked = ini.GetBool(Settings.General, "format_24h", true);
@@ -727,17 +814,22 @@ namespace HourVR
                 if (!cmbFont.Items.Contains(font)) cmbFont.Items.Add(font);
                 cmbFont.SelectedItem = font;
 
-                chkAlarm.Checked = ini.GetBool(Settings.Alarm, "active", false);
-                int hour, minute;
-                Settings.ParseTime(ini.Get(Settings.Alarm, "heure", "22:30"), out hour, out minute);
                 DateTime today = DateTime.Today;
-                var alarmTime = new DateTime(today.Year, today.Month, today.Day, hour, minute, 0);
-                if (dtAlarm.Value.Hour != hour || dtAlarm.Value.Minute != minute) dtAlarm.Value = alarmTime;
-                string message = ini.Get(Settings.Alarm, "message", "");
-                if (txtMessage.Text.Trim() != message) txtMessage.Text = message;
+                for (int i = 0; i < Settings.AlarmCount; i++)
+                {
+                    string section = Settings.AlarmSection(i);
+                    chkAlarms[i].Checked = ini.GetBool(section, "active", false);
+                    int hour, minute;
+                    Settings.ParseTime(ini.Get(section, "heure", "22:30"), out hour, out minute);
+                    if (dtAlarms[i].Value.Hour != hour || dtAlarms[i].Value.Minute != minute)
+                        dtAlarms[i].Value = new DateTime(today.Year, today.Month, today.Day, hour, minute, 0);
+                    chkDaily[i].Checked = ini.GetBool(section, "repeter", false);
+                    string message = ini.Get(section, "message", "");
+                    if (txtMessages[i].Text.Trim() != message) txtMessages[i].Text = message;
+                }
                 chkSound.Checked = ini.GetBool(Settings.Alarm, "son", true);
-                chkRepeat.Checked = ini.GetBool(Settings.Alarm, "repeter", false);
                 numRing.Value = ini.GetInt(Settings.Alarm, "duree_s", 60, 5, 600);
+                numSnooze.Value = ini.GetInt(Settings.Alarm, "report_min", 10, 1, 60);
 
                 chkAutoUpdate.Checked = ini.GetBool(Settings.Program, "maj_auto", true);
                 chkTestBuilds.Checked = ini.GetBool(Settings.Program, "versions_test", BuildInfo.Channel != "stable");
@@ -759,13 +851,16 @@ namespace HourVR
                 cmbProfile.SelectedIndex = index;
                 ShowProfileValues();
 
-                string toggle = keyToggle.Hotkey.Length == 0 ? "la touche choisie" : keyToggle.Hotkey.Replace("+", " + ");
-                string place = keyPlace.Hotkey.Length == 0 ? "la touche choisie" : keyPlace.Hotkey.Replace("+", " + ");
-                lblAlarmHelp.Text = "Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.\r\n\r\n"
-                                  + "Quand elle sonne, un message rouge passe devant tes yeux, où que tu regardes. "
-                                  + toggle + " l'arrête ; sinon elle s'arrête seule après la durée choisie.";
-                string menu = keyMenu.Hotkey.Length == 0 ? "la touche choisie" : keyMenu.Hotkey.Replace("+", " + ");
-                lblPlaceHelp.Text = "Dans le jeu : regarde droit devant et appuie sur la touche « centrer », l'heure revient devant toi. "
+                string toggle = keyToggle.Shown.Length == 0 ? "La touche « afficher / masquer »" : keyToggle.Shown;
+                string place = keyPlace.Shown.Length == 0 ? "La touche « poser ici »" : keyPlace.Shown;
+                string menu = keyMenu.Shown.Length == 0 ? "La touche « menu en jeu »" : keyMenu.Shown;
+                lblAlarmHelp.Text = "Sous l'heure s'affichent la prochaine alarme et son décompte. Les alarmes sonnent pendant qu'un jeu tourne.\r\n\r\n"
+                                  + "Quand une alarme sonne, un message rouge passe devant tes yeux, où que tu regardes. « Arrêter » la coupe "
+                                  + "(" + toggle + " aussi). « Répéter » la coupe et la fait sonner à nouveau après le délai choisi. "
+                                  + "Sinon elle s'arrête seule après la durée de sonnerie.";
+                lblPlaceHelp.Text = "Chaque touche peut être une touche du clavier ou un bouton de volant, de joystick, de manette : "
+                                  + "clique dans la case, puis appuie. Retour arrière = aucune.\r\n"
+                                  + "Dans le jeu : regarde droit devant et appuie sur « centrer », l'heure revient devant toi. "
                                   + menu + " ouvre ou ferme le menu (Ctrl + flèches). " + place + " pose l'heure là où tu regardes.\r\n"
                                   + "La position est gardée pour ce jeu (sinon celle de « Tous les jeux »).";
             }
@@ -845,25 +940,134 @@ namespace HourVR
             DateTime when = DateTime.Now.AddMinutes(minutes);
             if (when.Second > 0) when = when.AddMinutes(1); // the alarm rings at second 0: never early
             string text = when.ToString("HH:mm", CultureInfo.InvariantCulture);
+            // Goes into the first alarm that is not in use.
+            int free = -1;
+            for (int i = Settings.AlarmCount - 1; i >= 0; i--)
+                if (!ini.GetBool(Settings.AlarmSection(i), "active", false)) free = i;
+            if (free < 0)
+            {
+                SetStatus("Les " + Settings.AlarmCount + " alarmes sont déjà actives : décoches-en une d'abord.");
+                return;
+            }
             Mutate(delegate (IniFile file)
             {
-                file.Set(Settings.Alarm, "heure", text);
-                file.Set(Settings.Alarm, "active", "1");
+                string section = Settings.AlarmSection(free);
+                file.Set(section, "heure", text);
+                file.Set(section, "active", "1");
+                file.Set(section, "repeter", "0"); // once
             });
+            SetStatus("Alarme " + (free + 1) + " réglée sur " + text + ".");
+        }
+
+        /// <summary>
+        /// Copies the position shown to other games: the list offers "Tous les jeux" and every game
+        /// already played with the overlay.
+        /// </summary>
+        private void CopyPosition()
+        {
+            var source = cmbProfile.SelectedItem as Profile;
+            if (source == null) return;
+            var items = new List<BackupItem>();
+            if (source.Section != Settings.DefaultPosition)
+                items.Add(new BackupItem { Label = "Tous les jeux", Sections = new[] { Settings.DefaultPosition } });
+            foreach (string game in Settings.KnownGames(ini))
+            {
+                string section = Settings.GamePositionPrefix + game;
+                if (section != source.Section) items.Add(new BackupItem { Label = game, Sections = new[] { section } });
+            }
+            if (items.Count == 0)
+            {
+                SetStatus("Aucun autre jeu connu pour l'instant : lance d'abord le jeu une fois avec hourVR.");
+                return;
+            }
+            List<BackupItem> chosen;
+            string intro = "Coche les jeux qui doivent reprendre la position de « " + source.Label + " ». "
+                         + "Leur position actuelle est remplacée.";
+            using (var dialog = new BackupDialog("Copier la position", intro, "Copier", items, scale, Font, new bool[items.Count]))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                chosen = dialog.Chosen;
+            }
+            if (chosen.Count == 0)
+            {
+                SetStatus("Aucun jeu coché : rien n'a été copié.");
+                return;
+            }
+            Mutate(delegate (IniFile file)
+            {
+                PanelPosition position = Settings.ReadPosition(file, source.Section);
+                foreach (BackupItem item in chosen) Settings.WritePosition(file, item.Sections[0], position);
+            });
+            var names = new List<string>();
+            foreach (BackupItem item in chosen) names.Add(item.Label);
+            SetStatus("Position de « " + source.Label + " » copiée vers : " + string.Join(", ", names.ToArray()) + ".");
+        }
+
+        /// <summary>The games where the UTC line is shown. All ticked: every game, those to come included.</summary>
+        private void ChooseUtcGames()
+        {
+            List<string> listed = Settings.SplitGames(ini.Get(Settings.General, "utc_jeux", ""));
+            bool everywhere = listed.Count == 0 || listed.Contains("*");
+            listed.Remove("*");
+            List<string> games = Settings.KnownGames(ini);
+            foreach (string game in listed)
+                if (!games.Contains(game)) games.Add(game);
+            if (games.Count == 0)
+            {
+                SetStatus("Aucun jeu connu pour l'instant : l'heure UTC s'affiche dans tous les jeux. Lance un jeu une fois pour pouvoir choisir.");
+                return;
+            }
+            var items = new List<BackupItem>();
+            var ticked = new bool[games.Count];
+            for (int i = 0; i < games.Count; i++)
+            {
+                items.Add(new BackupItem { Label = games[i], Sections = new[] { games[i] } });
+                ticked[i] = everywhere || listed.Contains(games[i]);
+            }
+            List<BackupItem> chosen;
+            const string intro = "Coche les jeux où l'heure UTC doit s'afficher sous l'heure. Tout coché : elle s'affiche dans tous les jeux, "
+                               + "y compris ceux que tu lanceras plus tard.";
+            using (var dialog = new BackupDialog("Heure UTC", intro, "Valider", items, scale, Font, ticked))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                chosen = dialog.Chosen;
+            }
+            var names = new List<string>();
+            foreach (BackupItem item in chosen) names.Add(item.Label);
+            bool all = names.Count == games.Count;
+            Mutate(delegate (IniFile file)
+            {
+                file.Set(Settings.General, "utc_jeux", all ? "" : string.Join(",", names.ToArray()));
+                file.Set(Settings.General, "utc", names.Count == 0 ? "0" : "1");
+            });
+            SetStatus(names.Count == 0 ? "Aucun jeu coché : l'heure UTC est désactivée."
+                : all ? "Heure UTC affichée dans tous les jeux."
+                : "Heure UTC affichée dans : " + string.Join(", ", names.ToArray()) + ".");
         }
 
         // -----------------------------------------------------------------------------------------
         // Live parts
         // -----------------------------------------------------------------------------------------
 
-        private TimeSpan UntilAlarm()
+        /// <summary>The alarm that rings next: its time ("07:30") and how long until then. False when none is on.</summary>
+        private bool NextAlarm(out string time, out TimeSpan until)
         {
-            int hour, minute;
-            Settings.ParseTime(ini.Get(Settings.Alarm, "heure", "22:30"), out hour, out minute);
+            time = "";
+            until = TimeSpan.MaxValue;
             DateTime now = DateTime.Now;
-            var next = new DateTime(now.Year, now.Month, now.Day, hour, minute, 0);
-            if (next <= now) next = next.AddDays(1);
-            return next - now;
+            for (int i = 0; i < Settings.AlarmCount; i++)
+            {
+                string section = Settings.AlarmSection(i);
+                if (!ini.GetBool(section, "active", false)) continue;
+                int hour, minute;
+                Settings.ParseTime(ini.Get(section, "heure", "22:30"), out hour, out minute);
+                var next = new DateTime(now.Year, now.Month, now.Day, hour, minute, 0);
+                if (next <= now) next = next.AddDays(1);
+                if (next - now >= until) continue;
+                until = next - now;
+                time = next.ToString("HH:mm", CultureInfo.InvariantCulture);
+            }
+            return time.Length > 0;
         }
 
         private static string FormatCountdown(TimeSpan span)
@@ -877,13 +1081,16 @@ namespace HourVR
 
         private void UpdatePreview()
         {
-            bool alarm = ini.GetBool(Settings.Alarm, "active", false);
-            string alarmTime = ini.Get(Settings.Alarm, "heure", "22:30");
-            string countdown = FormatCountdown(UntilAlarm());
-            lblCountdown.Text = alarm ? "Sonnera dans " + countdown : "Alarme inactive";
+            string alarmTime;
+            TimeSpan untilAlarm;
+            bool alarm = NextAlarm(out alarmTime, out untilAlarm);
+            string countdown = alarm ? FormatCountdown(untilAlarm) : "";
+            lblCountdown.Text = alarm ? "Prochaine alarme : " + alarmTime + ", dans " + countdown : "Aucune alarme active";
 
             DateTime now = DateTime.Now;
-            preview.Hidden = !ini.GetBool(Settings.General, "afficher_heure", true);
+            preview.Hidden = !ini.GetBool(Settings.General, "afficher_heure", true) && !ini.GetBool(Settings.General, "coup_oeil", false);
+            preview.UtcText = ini.GetBool(Settings.General, "utc", false) ? DateTime.UtcNow.ToString("HH:mm", CultureInfo.InvariantCulture) + " UTC" : "";
+            preview.FpsText = ini.GetBool(Settings.General, "fps", false) ? "90 FPS" : "";
             preview.TimeText = ini.GetBool(Settings.General, "format_24h", true)
                 ? now.ToString("HH:mm", CultureInfo.InvariantCulture)
                 : now.ToString("h:mm tt", CultureInfo.InvariantCulture);

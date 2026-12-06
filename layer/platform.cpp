@@ -18,6 +18,7 @@ std::mutex g_logMutex;
 std::mutex g_testMutex;
 bool g_testTimeSet = false;
 WallTime g_testTime;
+int g_testUtcOffset = 60;
 bool g_testKeysSet = false;
 std::vector<int> g_testKeys;
 
@@ -146,6 +147,28 @@ WallTime nowWall() {
 void setTestTime(const char* text) {
     std::lock_guard<std::mutex> lock(g_testMutex);
     g_testTimeSet = text && *text && parseWallTime(text, g_testTime);
+}
+
+int utcOffsetMinutes() {
+    {
+        std::lock_guard<std::mutex> lock(g_testMutex);
+        if (g_testTimeSet) return g_testUtcOffset;
+    }
+    SYSTEMTIME utc, local;
+    GetSystemTime(&utc);
+    FILETIME utcFile, localFile;
+    if (!SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local) || !SystemTimeToFileTime(&utc, &utcFile) ||
+        !SystemTimeToFileTime(&local, &localFile))
+        return 0;
+    const int64_t a = (static_cast<int64_t>(utcFile.dwHighDateTime) << 32) | utcFile.dwLowDateTime;
+    const int64_t b = (static_cast<int64_t>(localFile.dwHighDateTime) << 32) | localFile.dwLowDateTime;
+    const int64_t seconds = (b - a) / 10000000; // 100-nanosecond units
+    return static_cast<int>((seconds + (seconds >= 0 ? 30 : -30)) / 60);
+}
+
+void setTestUtcOffset(int minutes) {
+    std::lock_guard<std::mutex> lock(g_testMutex);
+    g_testUtcOffset = minutes;
 }
 
 std::string systemLocale() {

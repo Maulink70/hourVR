@@ -248,7 +248,9 @@ bool renderPanel(const PanelContent& c, const PixelFormat& fmt, Bitmap& out) {
     std::vector<Line> lines;
     lines.push_back({c.time, 230, 236, c.textColor, FW_SEMIBOLD});
     if (!c.date.empty()) lines.push_back({c.date, 60, 78, c.textColor, FW_NORMAL});
+    if (!c.utc.empty()) lines.push_back({c.utc, 60, 78, c.textColor, FW_NORMAL});
     if (!c.alarm.empty()) lines.push_back({c.alarm, 60, 82, c.alarmRed ? kRed : c.textColor, FW_SEMIBOLD});
+    if (!c.fps.empty()) lines.push_back({c.fps, 46, 62, c.textColor, FW_NORMAL});
     return renderLines(lines, c.font, kPanelWidth, kPanelHeight, 40, 8, 22, c.bgOpacity, fmt, out);
 }
 

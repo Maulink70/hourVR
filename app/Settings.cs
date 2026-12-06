@@ -14,6 +14,40 @@ namespace HourVR
         public const string Program = "programme"; // read by this program only
         public const string DefaultPosition = "position";
         public const string GamePositionPrefix = "position:";
+        public const string GamePlacePrefix = "ancre:"; // where the player sits in a game: written by the overlay
+        public const int AlarmCount = 3;
+
+        /// <summary>The section of an alarm: "alarme" for the first, then "alarme:2", "alarme:3".</summary>
+        public static string AlarmSection(int index)
+        {
+            return index <= 0 ? Alarm : Alarm + ":" + (index + 1).ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>The games played at least once with the overlay (lower-case exe names), in alphabetical order.</summary>
+        public static List<string> KnownGames(IniFile ini)
+        {
+            var games = new List<string>();
+            foreach (string section in ini.SectionNames())
+            {
+                if (!section.StartsWith(GamePlacePrefix, StringComparison.Ordinal) || section.Length == GamePlacePrefix.Length) continue;
+                string game = section.Substring(GamePlacePrefix.Length);
+                if (!games.Contains(game)) games.Add(game);
+            }
+            games.Sort(StringComparer.OrdinalIgnoreCase);
+            return games;
+        }
+
+        /// <summary>The games of a list written "a.exe, b.exe" (lower case, no empty name).</summary>
+        public static List<string> SplitGames(string text)
+        {
+            var games = new List<string>();
+            foreach (string part in (text ?? "").Split(','))
+            {
+                string game = part.Trim().ToLowerInvariant();
+                if (game.Length > 0 && !games.Contains(game)) games.Add(game);
+            }
+            return games;
+        }
 
         public const string DefaultToggleKey = "Ctrl+PageDown";
         public const string DefaultPlaceKey = "Ctrl+Add";
@@ -28,6 +62,11 @@ namespace HourVR
             ini.Set(General, "touche_placer", DefaultPlaceKey);
             ini.Set(General, "touche_reglage", DefaultMenuKey);
             ini.Set(General, "menu_fermeture_s", "15");
+            ini.Set(General, "coup_oeil", "0");
+            ini.Set(General, "coup_oeil_s", "5");
+            ini.Set(General, "utc", "0");
+            ini.Set(General, "utc_jeux", "");
+            ini.Set(General, "fps", "0");
             ini.Set(General, "format_24h", "1");
             ini.Set(General, "afficher_date", "1");
             ini.Set(General, "couleur", "#FFFFFF");
@@ -41,6 +80,7 @@ namespace HourVR
             ini.Set(Alarm, "repeter", "0");
             ini.Set(Alarm, "son", "1");
             ini.Set(Alarm, "duree_s", "60");
+            ini.Set(Alarm, "report_min", "10");
             ini.Set(Alarm, "message", "");
             WritePosition(ini, DefaultPosition, new PanelPosition());
             ini.Save(path);

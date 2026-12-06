@@ -120,10 +120,11 @@ static void testConfig() {
     CHECK_EQ(c.textColor, 0xFFAA00u);
     CHECK_EQ(c.sizePercent, 150);
     CHECK_EQ(c.bgOpacity, 100); // clamped
-    CHECK(c.alarmEnabled);
-    CHECK_EQ(c.alarmHour, 6);
-    CHECK_EQ(c.alarmMinute, 45);
-    CHECK_EQ(c.alarmMessage, std::string("Pause"));
+    CHECK(c.alarms[0].enabled);
+    CHECK_EQ(c.alarms[0].hour, 6);
+    CHECK_EQ(c.alarms[0].minute, 45);
+    CHECK_EQ(c.alarms[0].message, std::string("Pause"));
+    CHECK(!c.alarms[1].enabled && !c.alarms[2].enabled); // a settings file from before the three alarms
     CHECK_NEAR(c.defaultPos.distCm, 60.0, 1e-9);
     const Position& p = c.positionFor("ams2avx.EXE");
     CHECK_NEAR(p.xCm, -12.5, 1e-9);
@@ -141,7 +142,7 @@ static void testConfig() {
     CHECK_EQ(c2.visible, c.visible);
     CHECK(c2.keyToggle == c.keyToggle);
     CHECK_EQ(c2.textColor, c.textColor);
-    CHECK_EQ(c2.alarmHour, c.alarmHour);
+    CHECK_EQ(c2.alarms[0].hour, c.alarms[0].hour);
     CHECK(c2.positionFor("ams2avx.exe") == c.positionFor("ams2avx.exe"));
 
     // Garbage falls back to defaults.
@@ -152,7 +153,75 @@ static void testConfig() {
     CHECK(c3.keyToggle == def.keyToggle);
     CHECK_EQ(c3.textColor, def.textColor);
     CHECK_EQ(c3.sizePercent, def.sizePercent);
-    CHECK_EQ(c3.alarmHour, def.alarmHour);
+    CHECK_EQ(c3.alarms[0].hour, def.alarms[0].hour);
+
+    // Three alarms, each in its own section; the sound, the ring time and the delay of "ring again later" are shared.
+    CHECK_EQ(alarmSection(0), std::string("alarme"));
+    CHECK_EQ(alarmSection(2), std::string("alarme:3"));
+    Ini three;
+    three.parse("[alarme]\nactive=0\nheure=07:00\nson=0\nduree_s=30\nreport_min=90\n"
+                "[alarme:2]\nactive=1\nheure=12:15\nrepeter=1\nmessage=Repas\n[alarme:3]\nactive=1\nheure=99:00\n");
+    Config c4;
+    c4.load(three);
+    CHECK(!c4.alarms[0].enabled && c4.alarms[0].hour == 7);
+    CHECK(c4.alarms[1].enabled && c4.alarms[1].hour == 12 && c4.alarms[1].minute == 15 && c4.alarms[1].repeat);
+    CHECK_EQ(c4.alarms[1].message, std::string("Repas"));
+    CHECK(c4.alarms[2].enabled && c4.alarms[2].hour == def.alarms[2].hour && !c4.alarms[2].repeat);
+    CHECK(!c4.alarmSound);
+    CHECK_EQ(c4.alarmRingSeconds, 30);
+    CHECK_EQ(c4.snoozeMinutes, 60); // clamped
+    CHECK_EQ(def.snoozeMinutes, 10);
+    Ini threeOut;
+    c4.store(threeOut);
+    CHECK_EQ(threeOut.get("alarme:2", "heure"), std::string("12:15"));
+    CHECK_EQ(threeOut.get("alarme:2", "message"), std::string("Repas"));
+    CHECK_EQ(threeOut.get("alarme", "report_min"), std::string("60"));
+
+    // Every command: a keyboard key or a controller button.
+    Ini keys;
+    keys.parse("[general]\ntouche_afficher=\nbouton_afficher={A}|3|Volant\nbouton_placer={B}|0|Manette\nbouton_reglage={A}|11|Volant\n"
+               "touche_alarme_arreter=Ctrl+F8\nbouton_alarme_reporter={B}|5|Manette\ncoup_oeil=1\ncoup_oeil_s=99\nfps=1\n");
+    Config c5;
+    c5.load(keys);
+    CHECK_EQ(c5.keyToggle.vk, 0); // no key: the button was chosen instead
+    CHECK(c5.toggleButton.valid() && c5.toggleButton.button == 3 && c5.toggleButton.device == "{A}");
+    CHECK(c5.placeButton.valid() && c5.placeButton.button == 0);
+    CHECK(c5.keyPlace == def.keyPlace); // its key is untouched
+    CHECK(c5.menuButton.valid() && c5.menuButton.button == 11);
+    CHECK_EQ(formatHotkey(c5.keyAlarmStop), std::string("Ctrl+F8"));
+    CHECK(!c5.alarmStopButton.valid());
+    CHECK_EQ(c5.keyAlarmSnooze.vk, 0);
+    CHECK(c5.alarmSnoozeButton.valid() && c5.alarmSnoozeButton.button == 5);
+    CHECK(c5.peek);
+    CHECK_EQ(c5.peekSeconds, 30); // clamped
+    CHECK(c5.showFps);
+    CHECK(!def.peek && def.peekSeconds == 5 && !def.showFps && !def.showUtc);
+    CHECK(def.keyAlarmStop.vk == 0 && def.keyAlarmSnooze.vk == 0 && !def.toggleButton.valid());
+    Ini keysOut;
+    c5.store(keysOut);
+    Config c6;
+    c6.load(keysOut);
+    CHECK(c6.toggleButton == c5.toggleButton && c6.alarmSnoozeButton == c5.alarmSnoozeButton && c6.keyAlarmStop == c5.keyAlarmStop);
+    CHECK(c6.peek && c6.peekSeconds == 30 && c6.showFps);
+
+    // The UTC line: in every game, or in the games listed only.
+    Config utc;
+    CHECK(!utc.utcFor("msfs.exe"));
+    utc.showUtc = true;
+    CHECK(utc.utcFor("msfs.exe")); // no list: every game
+    utc.utcGames = "*";
+    CHECK(utc.utcFor("ams2avx.exe"));
+    utc.utcGames = "FlightSimulator2024.exe, ets2.exe";
+    CHECK(utc.utcFor("flightsimulator2024.EXE"));
+    CHECK(utc.utcFor("ets2.exe"));
+    CHECK(!utc.utcFor("ams2avx.exe"));
+    utc.showUtc = false;
+    CHECK(!utc.utcFor("ets2.exe"));
+    Ini utcIni;
+    utcIni.parse("[general]\nutc=1\nutc_jeux= msfs.exe \n");
+    Config c7;
+    c7.load(utcIni);
+    CHECK(c7.showUtc && c7.utcGames == "msfs.exe" && c7.utcFor("msfs.exe") && !c7.utcFor("autre.exe"));
 }
 
 static void testTime() {
@@ -173,6 +242,26 @@ static void testTime() {
     CHECK_EQ(formatCountdown(43 * 60 + 12), std::string("43:12"));
     CHECK_EQ(formatCountdown(3725), std::string("1:02:05"));
     CHECK_EQ(formatCountdown(-5), std::string("00:00"));
+
+    // UTC line: the local time minus the offset of the time zone, always on 24 hours.
+    CHECK_EQ(utcLine(WallTime{2026, 12, 5, 21, 47, 9}, 60), std::string("20:47 UTC"));
+    CHECK_EQ(utcLine(WallTime{2026, 7, 1, 1, 5, 0}, 120), std::string("23:05 UTC")); // the day before
+    CHECK_EQ(utcLine(WallTime{2026, 7, 1, 20, 0, 0}, -300), std::string("01:00 UTC"));
+    CHECK_EQ(utcLine(WallTime{2026, 7, 1, 12, 0, 0}, 330), std::string("06:30 UTC"));
+    CHECK_EQ(fpsLine(90), std::string("90 FPS"));
+    CHECK_EQ(fpsLine(-3), std::string("0 FPS"));
+
+    // Frames per second: nothing until a full second has been measured, then the rate of the last second.
+    FpsMeter fps;
+    CHECK_EQ(fps.update(1000, 5000), 0);
+    CHECK_EQ(fps.update(1045, 5500), 0);
+    CHECK_EQ(fps.update(1090, 6000), 90);
+    CHECK_EQ(fps.update(1100, 6400), 90); // unchanged until the next full second
+    CHECK_EQ(fps.update(1163, 7400), 52); // 73 frames in the 1.4 s since the last measure
+    CHECK_EQ(fps.update(1163, 8500), 0);  // the game no longer submits frames
+    FpsMeter wrap;
+    wrap.update(0xFFFFFFF0u, 0);
+    CHECK_EQ(wrap.update(0x00000050u, 1000), 96); // the counter went round
 }
 
 static void testAlarm() {
@@ -242,6 +331,55 @@ static void testAlarm() {
     CHECK(e.tick(at(2026, 12, 5, 15, 0, 0)) == Alarm::Event::None);
     CHECK(!e.ringing());
     CHECK(e.tick(at(2026, 12, 6, 12, 30, 0)) == Alarm::Event::Started);
+
+    // "Ring again later": the ring stops and comes back after the delay, once, also for a one-shot
+    // alarm that has switched itself off meanwhile.
+    Alarm f;
+    now = at(2026, 12, 5, 7, 0, 0);
+    f.configure(true, 7, 0, false, 60, now - 60);
+    CHECK(f.tick(now) == Alarm::Event::Started);
+    CHECK(f.takeDisableRequest());
+    CHECK_EQ(f.nextAt(), static_cast<int64_t>(0)); // nothing planned while it rings
+    f.snooze(now + 5, 10);
+    CHECK(!f.ringing() && f.snoozed());
+    CHECK(f.tick(now + 6) == Alarm::Event::Stopped);
+    f.configure(false, 7, 0, false, 60, now + 7); // the settings come back with the alarm off
+    CHECK(f.snoozed());
+    CHECK_EQ(f.nextAt(), now + 5 + 600);
+    CHECK_EQ(f.secondsRemaining(now + 65), static_cast<int64_t>(540));
+    CHECK(f.tick(now + 604) == Alarm::Event::None);
+    CHECK(f.tick(now + 605) == Alarm::Event::Started);
+    CHECK(f.ringing() && !f.snoozed());
+    f.snooze(now + 610, 1); // again
+    CHECK(f.tick(now + 611) == Alarm::Event::Stopped);
+    CHECK(f.tick(now + 670) == Alarm::Event::Started);
+    f.acknowledge();
+    CHECK(f.tick(now + 671) == Alarm::Event::Stopped);
+    CHECK(!f.snoozed() && f.nextAt() == 0);
+    CHECK(f.tick(now + 5000) == Alarm::Event::None);
+
+    // Asked while nothing rings: nothing happens. A planned "ring again" can be cancelled.
+    Alarm g;
+    now = at(2026, 12, 5, 9, 0, 0);
+    g.configure(true, 9, 30, true, 60, now);
+    g.snooze(now, 10);
+    CHECK(!g.snoozed());
+    CHECK(g.tick(now + 1800) == Alarm::Event::Started);
+    g.snooze(now + 1810, 15);
+    CHECK(g.tick(now + 1811) == Alarm::Event::Stopped);
+    CHECK_EQ(g.nextAt(), now + 1810 + 900); // sooner than tomorrow's ring
+    g.cancelSnooze();
+    CHECK(!g.snoozed());
+    CHECK_EQ(g.nextAt(), now + 1800 + 86400); // the daily alarm is still there
+    CHECK(g.tick(now + 1810 + 900) == Alarm::Event::None);
+    // After a long sleep of the PC the late "ring again" is dropped.
+    Alarm h;
+    h.configure(true, 9, 30, false, 60, now);
+    CHECK(h.tick(now + 1800) == Alarm::Event::Started);
+    h.snooze(now + 1800, 5);
+    CHECK(h.tick(now + 1801) == Alarm::Event::Stopped);
+    CHECK(h.tick(now + 9000) == Alarm::Event::None);
+    CHECK(!h.snoozed() && !h.ringing());
 }
 
 static void testTexts() {

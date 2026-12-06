@@ -41,7 +41,11 @@ namespace HourVR
             if (HasSection(file, Settings.DefaultPosition))
                 items.Insert(0, new BackupItem { Label = "Tous les jeux (position de base)", Sections = new[] { Settings.DefaultPosition } });
             if (HasSection(file, Settings.General) || HasSection(file, Settings.Alarm))
-                items.Add(new BackupItem { Label = "Réglages généraux (affichage, alarme, touches)", Sections = new[] { Settings.General, Settings.Alarm } });
+            {
+                var sections = new List<string> { Settings.General };
+                for (int i = 0; i < Settings.AlarmCount; i++) sections.Add(Settings.AlarmSection(i));
+                items.Add(new BackupItem { Label = "Réglages généraux (affichage, alarmes, touches)", Sections = sections.ToArray() });
+            }
             return items;
         }
 
@@ -104,7 +108,8 @@ namespace HourVR
     {
         private readonly CheckedListBox list;
 
-        public BackupDialog(string title, string intro, string okText, List<BackupItem> items, float scale, Font font)
+        /// <summary>"ticked": which lines are ticked at first; all of them when not given.</summary>
+        public BackupDialog(string title, string intro, string okText, List<BackupItem> items, float scale, Font font, bool[] ticked = null)
         {
             Func<int, int> px = delegate (int v) { return (int)Math.Round(v * scale); };
             Text = title;
@@ -119,7 +124,7 @@ namespace HourVR
 
             Controls.Add(new Label { Text = intro, Location = new Point(px(14), px(12)), Size = new Size(px(392), px(52)) });
             list = new CheckedListBox { Location = new Point(px(14), px(68)), Size = new Size(px(392), px(244)), CheckOnClick = true, IntegralHeight = false };
-            foreach (BackupItem item in items) list.Items.Add(item, true);
+            for (int i = 0; i < items.Count; i++) list.Items.Add(items[i], ticked == null || (i < ticked.Length && ticked[i]));
             Controls.Add(list);
 
             var all = new Button { Text = "Tout cocher", Location = new Point(px(14), px(320)), Size = new Size(px(110), px(27)) };

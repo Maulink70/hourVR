@@ -354,6 +354,10 @@ bool parseHourMinute(const std::string& text, int& h, int& m) {
 
 } // namespace
 
+std::string alarmSection(int index) {
+    return index <= 0 ? "alarme" : "alarme:" + std::to_string(index + 1);
+}
+
 std::string positionSection(const std::string& game) {
     return game.empty() ? "position" : "position:" + toLower(game);
 }
@@ -372,6 +376,25 @@ const Position& Config::positionFor(const std::string& game) const {
     return it != gamePos.end() ? it->second : defaultPos;
 }
 
+bool Config::utcFor(const std::string& game) const {
+    if (!showUtc) return false;
+    const std::string wanted = toLower(trim(game));
+    bool any = false;
+    size_t start = 0;
+    while (start <= utcGames.size()) {
+        size_t comma = utcGames.find(',', start);
+        if (comma == std::string::npos) comma = utcGames.size();
+        const std::string name = toLower(trim(utcGames.substr(start, comma - start)));
+        if (name == "*") return true;
+        if (!name.empty()) {
+            any = true;
+            if (name == wanted) return true;
+        }
+        start = comma + 1;
+    }
+    return !any; // no game listed: every game
+}
+
 void Config::load(const Ini& ini) {
     const Config def;
     const char* g = "general";
@@ -383,7 +406,19 @@ void Config::load(const Ini& ini) {
     if (!parseHotkey(ini.get(g, "touche_reglage", formatHotkey(def.keyMenu)), keyMenu)) keyMenu = def.keyMenu;
     if (!parseHotkey(ini.get(g, "touche_centrer"), keyCenter)) keyCenter = Hotkey();
     menuCloseSeconds = getInt(ini, g, "menu_fermeture_s", def.menuCloseSeconds, 3, 99);
+    if (!parseHotkey(ini.get(g, "touche_alarme_arreter"), keyAlarmStop)) keyAlarmStop = Hotkey();
+    if (!parseHotkey(ini.get(g, "touche_alarme_reporter"), keyAlarmSnooze)) keyAlarmSnooze = Hotkey();
+    if (!parsePadButton(ini.get(g, "bouton_afficher"), toggleButton)) toggleButton = PadButton();
+    if (!parsePadButton(ini.get(g, "bouton_placer"), placeButton)) placeButton = PadButton();
+    if (!parsePadButton(ini.get(g, "bouton_reglage"), menuButton)) menuButton = PadButton();
     if (!parsePadButton(ini.get(g, "bouton_centrer"), centerButton)) centerButton = PadButton();
+    if (!parsePadButton(ini.get(g, "bouton_alarme_arreter"), alarmStopButton)) alarmStopButton = PadButton();
+    if (!parsePadButton(ini.get(g, "bouton_alarme_reporter"), alarmSnoozeButton)) alarmSnoozeButton = PadButton();
+    peek = getBool(ini, g, "coup_oeil", def.peek);
+    peekSeconds = getInt(ini, g, "coup_oeil_s", def.peekSeconds, 2, 30);
+    showUtc = getBool(ini, g, "utc", def.showUtc);
+    utcGames = trim(ini.get(g, "utc_jeux"));
+    showFps = getBool(ini, g, "fps", def.showFps);
     format24h = getBool(ini, g, "format_24h", def.format24h);
     showDate = getBool(ini, g, "afficher_date", def.showDate);
     if (!parseColor(ini.get(g, "couleur"), textColor)) textColor = def.textColor;
@@ -395,15 +430,21 @@ void Config::load(const Ini& ini) {
     language = toLower(trim(ini.get(g, "langue")));
 
     const char* a = "alarme";
-    alarmEnabled = getBool(ini, a, "active", def.alarmEnabled);
-    if (!parseHourMinute(ini.get(a, "heure"), alarmHour, alarmMinute)) {
-        alarmHour = def.alarmHour;
-        alarmMinute = def.alarmMinute;
+    for (int i = 0; i < kAlarmCount; i++) {
+        const std::string sec = alarmSection(i);
+        AlarmSetting& alarm = alarms[i];
+        alarm = AlarmSetting();
+        alarm.enabled = getBool(ini, sec.c_str(), "active", false);
+        if (!parseHourMinute(ini.get(sec, "heure"), alarm.hour, alarm.minute)) {
+            alarm.hour = def.alarms[i].hour;
+            alarm.minute = def.alarms[i].minute;
+        }
+        alarm.repeat = getBool(ini, sec.c_str(), "repeter", false);
+        alarm.message = ini.get(sec, "message");
     }
-    alarmRepeat = getBool(ini, a, "repeter", def.alarmRepeat);
     alarmSound = getBool(ini, a, "son", def.alarmSound);
     alarmRingSeconds = getInt(ini, a, "duree_s", def.alarmRingSeconds, 5, 3600);
-    alarmMessage = ini.get(a, "message");
+    snoozeMinutes = getInt(ini, a, "report_min", def.snoozeMinutes, 1, 60);
 
     defaultPos = loadPosition(ini, "position", def.defaultPos);
     gamePos.clear();
@@ -422,7 +463,19 @@ void Config::store(Ini& ini) const {
     ini.set(g, "touche_reglage", formatHotkey(keyMenu));
     ini.set(g, "touche_centrer", formatHotkey(keyCenter));
     ini.set(g, "menu_fermeture_s", std::to_string(menuCloseSeconds));
+    ini.set(g, "touche_alarme_arreter", formatHotkey(keyAlarmStop));
+    ini.set(g, "touche_alarme_reporter", formatHotkey(keyAlarmSnooze));
+    ini.set(g, "bouton_afficher", formatPadButton(toggleButton));
+    ini.set(g, "bouton_placer", formatPadButton(placeButton));
+    ini.set(g, "bouton_reglage", formatPadButton(menuButton));
     ini.set(g, "bouton_centrer", formatPadButton(centerButton));
+    ini.set(g, "bouton_alarme_arreter", formatPadButton(alarmStopButton));
+    ini.set(g, "bouton_alarme_reporter", formatPadButton(alarmSnoozeButton));
+    ini.set(g, "coup_oeil", peek ? "1" : "0");
+    ini.set(g, "coup_oeil_s", std::to_string(peekSeconds));
+    ini.set(g, "utc", showUtc ? "1" : "0");
+    ini.set(g, "utc_jeux", utcGames);
+    ini.set(g, "fps", showFps ? "1" : "0");
     ini.set(g, "format_24h", format24h ? "1" : "0");
     ini.set(g, "afficher_date", showDate ? "1" : "0");
     char color[16];
@@ -435,14 +488,19 @@ void Config::store(Ini& ini) const {
     ini.set(g, "langue", language);
 
     const char* a = "alarme";
-    ini.set(a, "active", alarmEnabled ? "1" : "0");
-    char hm[16];
-    std::snprintf(hm, sizeof(hm), "%02d:%02d", alarmHour, alarmMinute);
-    ini.set(a, "heure", hm);
-    ini.set(a, "repeter", alarmRepeat ? "1" : "0");
+    for (int i = 0; i < kAlarmCount; i++) {
+        const std::string sec = alarmSection(i);
+        const AlarmSetting& alarm = alarms[i];
+        ini.set(sec, "active", alarm.enabled ? "1" : "0");
+        char hm[16];
+        std::snprintf(hm, sizeof(hm), "%02d:%02d", alarm.hour, alarm.minute);
+        ini.set(sec, "heure", hm);
+        ini.set(sec, "repeter", alarm.repeat ? "1" : "0");
+        ini.set(sec, "message", alarm.message);
+    }
     ini.set(a, "son", alarmSound ? "1" : "0");
     ini.set(a, "duree_s", std::to_string(alarmRingSeconds));
-    ini.set(a, "message", alarmMessage);
+    ini.set(a, "report_min", std::to_string(snoozeMinutes));
 
     storePosition(ini, "", defaultPos);
     for (const auto& kv : gamePos) storePosition(ini, kv.first, kv.second);
@@ -528,6 +586,31 @@ std::string formatCountdown(int64_t seconds) {
     return buf;
 }
 
+std::string utcLine(const WallTime& local, int offsetMinutes) {
+    return formatClock(fromSeconds(toSeconds(local) - static_cast<int64_t>(offsetMinutes) * 60), true) + " UTC";
+}
+
+std::string fpsLine(int fps) {
+    return std::to_string(std::max(0, fps)) + " FPS";
+}
+
+int FpsMeter::update(uint32_t frames, int64_t nowMs) {
+    if (!m_started || nowMs < m_since) {
+        m_started = true;
+        m_frames = frames;
+        m_since = nowMs;
+        return m_fps;
+    }
+    const int64_t elapsed = nowMs - m_since;
+    if (elapsed >= 1000) {
+        const uint32_t count = frames - m_frames; // the counter may wrap round: the difference stays right
+        m_fps = static_cast<int>((static_cast<int64_t>(count) * 1000 + elapsed / 2) / elapsed);
+        m_frames = frames;
+        m_since = nowMs;
+    }
+    return m_fps;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Alarm
 // ---------------------------------------------------------------------------------------------
@@ -562,6 +645,15 @@ Alarm::Event Alarm::tick(int64_t now) {
         }
         return Event::None;
     }
+    if (m_snoozeAt != 0 && now >= m_snoozeAt) {
+        const bool late = now - m_snoozeAt > 120; // as below: not after the PC has slept through it
+        m_snoozeAt = 0;
+        if (!late) {
+            m_ringing = true;
+            m_ringStart = now;
+            return Event::Started;
+        }
+    }
     if (!m_enabled) return Event::None;
     if (now >= m_nextAt) {
         // A clock that jumped far past the alarm (PC woke up from sleep) does not ring late.
@@ -586,7 +678,23 @@ void Alarm::acknowledge() {
     }
 }
 
-int64_t Alarm::secondsRemaining(int64_t now) const { return m_enabled ? std::max<int64_t>(0, m_nextAt - now) : 0; }
+void Alarm::snooze(int64_t now, int minutes) {
+    if (!m_ringing) return;
+    acknowledge();
+    m_snoozeAt = now + static_cast<int64_t>(std::max(1, minutes)) * 60;
+}
+
+void Alarm::cancelSnooze() { m_snoozeAt = 0; }
+
+int64_t Alarm::nextAt() const {
+    if (m_snoozeAt != 0 && (!m_enabled || m_snoozeAt <= m_nextAt)) return m_snoozeAt;
+    return m_enabled ? m_nextAt : 0;
+}
+
+int64_t Alarm::secondsRemaining(int64_t now) const {
+    const int64_t next = nextAt();
+    return next != 0 ? std::max<int64_t>(0, next - now) : 0;
+}
 
 bool Alarm::takeDisableRequest() {
     const bool r = m_disableRequest;

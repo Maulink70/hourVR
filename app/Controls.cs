@@ -6,83 +6,9 @@ using System.Windows.Forms;
 
 namespace HourVR
 {
-    /// <summary>A box that records the key combination pressed while it has the focus.</summary>
-    internal sealed class HotkeyBox : TextBox
-    {
-        private string hotkey = "";
-        public event EventHandler HotkeyChanged;
-
-        public HotkeyBox()
-        {
-            ReadOnly = true;
-            ShortcutsEnabled = false;
-            TextAlign = HorizontalAlignment.Center;
-            Cursor = Cursors.Hand;
-            BackColor = SystemColors.Window;
-        }
-
-        public string Hotkey
-        {
-            get { return hotkey; }
-            set
-            {
-                hotkey = value ?? "";
-                ShowValue();
-            }
-        }
-
-        private void ShowValue()
-        {
-            Text = hotkey.Length == 0 ? "(aucune)" : hotkey.Replace("+", " + ");
-        }
-
-        protected override void OnEnter(EventArgs e)
-        {
-            base.OnEnter(e);
-            BackColor = Color.FromArgb(255, 244, 200);
-            Text = "Appuie sur la touche…";
-        }
-
-        protected override void OnLeave(EventArgs e)
-        {
-            base.OnLeave(e);
-            BackColor = SystemColors.Window;
-            ShowValue();
-        }
-
-        // Every key goes through here first, including Tab, F10 and the Alt combinations.
-        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
-        {
-            int vk = (int)(keyData & Keys.KeyCode);
-            if (HotkeyText.IsModifier(vk)) return true; // wait for the real key
-            bool ctrl = (keyData & Keys.Control) != 0, alt = (keyData & Keys.Alt) != 0, shift = (keyData & Keys.Shift) != 0;
-            bool bare = !ctrl && !alt && !shift;
-            if (bare && vk == (int)Keys.Escape)
-            {
-                LeaveBox(); // cancel
-                return true;
-            }
-            string value = bare && (vk == (int)Keys.Back || vk == (int)Keys.Delete) ? "" : HotkeyText.Format(ctrl, alt, shift, vk);
-            if (value != hotkey)
-            {
-                hotkey = value;
-                EventHandler handler = HotkeyChanged;
-                if (handler != null) handler(this, EventArgs.Empty);
-            }
-            LeaveBox();
-            return true;
-        }
-
-        private void LeaveBox()
-        {
-            if (Parent != null) Parent.SelectNextControl(this, true, true, true, true);
-            if (Focused) ShowValue();
-        }
-    }
-
     /// <summary>
     /// A box that takes either a keyboard key (with Ctrl, Alt, Shift) or a button of a game controller
-    /// (steering wheel, throttle...): click it, then press the key or the button.
+    /// (steering wheel, joystick, throttle, button box...): click it, then press the key or the button.
     /// </summary>
     internal sealed class KeyOrButtonBox : TextBox
     {
@@ -149,7 +75,7 @@ namespace HourVR
             if (waiting) return;
             waiting = true;
             BackColor = Color.FromArgb(255, 244, 200);
-            Text = "Appuie sur une touche ou un bouton du volant…";
+            Text = "Appuie sur une touche ou un bouton…";
             Update(); // shown before the controllers are looked for, which can take a moment
             Pads.Begin(); // without controllers, the keyboard still works
             watch.Start();
@@ -235,7 +161,9 @@ namespace HourVR
     {
         public string TimeText = "21:47";
         public string DateText = "";
+        public string UtcText = "";
         public string AlarmText = "";
+        public string FpsText = "";
         public Color TextColor = Color.White;
         public string FontName = Settings.DefaultFont;
         public int BackgroundOpacity = 60;
@@ -268,7 +196,11 @@ namespace HourVR
                 return;
             }
 
-            float unit = area.Height / 150f; // layout designed for a 150-pixel-high preview
+            // Layout designed for a 150-pixel-high preview; with every line shown, the whole is reduced to fit.
+            var small = new System.Collections.Generic.List<string>();
+            foreach (string line in new[] { DateText, UtcText, AlarmText, FpsText })
+                if (!string.IsNullOrEmpty(line)) small.Add(line);
+            float unit = area.Height / Math.Max(150f, 58f * 1.05f + small.Count * 15f * 1.5f + 10f + 14f);
             float timeSize = 58f * unit, smallSize = 15f * unit;
             using (Font timeFont = MakeFont(timeSize, FontStyle.Bold))
             using (Font smallFont = MakeFont(smallSize, FontStyle.Regular))
@@ -277,14 +209,9 @@ namespace HourVR
                 SizeF timeBox = g.MeasureString(TimeText, timeFont, 10000, format);
                 float width = timeBox.Width;
                 float height = timeSize * 1.05f;
-                if (DateText.Length > 0)
+                foreach (string line in small)
                 {
-                    width = Math.Max(width, g.MeasureString(DateText, smallFont, 10000, format).Width);
-                    height += smallSize * 1.5f;
-                }
-                if (AlarmText.Length > 0)
-                {
-                    width = Math.Max(width, g.MeasureString(AlarmText, smallFont, 10000, format).Width);
+                    width = Math.Max(width, g.MeasureString(line, smallFont, 10000, format).Width);
                     height += smallSize * 1.5f;
                 }
                 width += 26f * unit;
@@ -301,13 +228,11 @@ namespace HourVR
                     float y = box.Top + 2f * unit;
                     g.DrawString(TimeText, timeFont, brush, new RectangleF(box.Left, y - timeSize * 0.12f, box.Width, timeSize * 1.4f), format);
                     y += timeSize * 1.05f;
-                    if (DateText.Length > 0)
+                    foreach (string line in small)
                     {
-                        g.DrawString(DateText, smallFont, brush, new RectangleF(box.Left, y, box.Width, smallSize * 1.6f), format);
+                        g.DrawString(line, smallFont, brush, new RectangleF(box.Left, y, box.Width, smallSize * 1.6f), format);
                         y += smallSize * 1.5f;
                     }
-                    if (AlarmText.Length > 0)
-                        g.DrawString(AlarmText, smallFont, brush, new RectangleF(box.Left, y, box.Width, smallSize * 1.6f), format);
                 }
             }
         }

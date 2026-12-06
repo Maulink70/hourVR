@@ -32,7 +32,27 @@ Le fichier téléchargé peut ensuite être supprimé : le programme est install
 | **Ctrl + ← / →** | Menu ouvert : change d'onglet, ou change la valeur de l'option choisie. |
 | **Ctrl + ↑ / ↓** | Menu ouvert : monte ou descend d'une ligne. |
 
-Les touches se changent dans le programme (sauf les flèches).
+Les touches se changent dans le programme (sauf les flèches). Chacune peut être une touche
+du clavier **ou un bouton de volant, de joystick, de manette des gaz, de boîte à boutons** :
+clique dans la case, puis appuie sur la touche ou sur le bouton (Retour arrière ou Suppr :
+aucune).
+
+### Mode coup d'œil
+
+Onglet **Affichage**, case **Mode coup d'œil** : l'heure reste cachée et la touche
+« afficher / masquer » la montre pendant la durée choisie (2 à 30 secondes), puis elle
+disparaît toute seule. Une alarme qui sonne s'affiche toujours.
+
+### Heure UTC et images par seconde
+
+Onglet **Affichage** :
+
+- **Afficher l'heure UTC** ajoute une ligne « 14:32 UTC » sous l'heure. Le bouton
+  **Jeux…** choisit dans quels jeux (par exemple seulement le simulateur de vol) ; la liste
+  montre les jeux déjà lancés une fois avec hourVR.
+- **Images/s (FPS)** ajoute une petite ligne « 90 FPS » : le nombre d'images que le jeu
+  produit réellement chaque seconde. Si le casque en invente une sur deux pour lisser le
+  mouvement, tu vois donc 45 et non 90.
 
 ### Régler sans enlever le casque
 
@@ -79,13 +99,19 @@ elle est pile en face.
 
 ## Le programme de réglages
 
-- **Affichage** : afficher ou non l'heure au lancement, touche, date, format 24 h, taille,
-  couleur et luminosité des caractères, police, fond sombre.
-- **Alarme** : heure de l'alarme (ou « sonner dans 30 min »), message, son, répétition.
-  Tant que l'alarme est active, son heure et le décompte s'affichent sous l'heure.
-  Quand elle sonne, un message rouge passe devant tes yeux.
-- **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu ; touche
-  « centrer », touches du menu en jeu et de « poser ici ».
+- **Affichage** : afficher ou non l'heure au lancement, touche, mode coup d'œil, date,
+  format 24 h, heure UTC, images par seconde, taille, couleur et luminosité des caractères,
+  police, fond sombre.
+- **Alarme** : trois alarmes, chacune avec son heure, son message et « tous les jours » ;
+  « sonner dans 30 min » règle la première alarme libre. Sous l'heure s'affichent la
+  prochaine alarme et son décompte. Quand une alarme sonne, un message rouge passe devant
+  tes yeux. Deux commandes à mettre sur une touche ou un bouton : **Arrêter l'alarme** et
+  **Répéter l'alarme** (elle se tait et sonne à nouveau après le délai choisi, 1 à
+  60 minutes). « Arrêter » pendant ce délai annule la répétition. Les alarmes sonnent
+  pendant qu'un jeu tourne.
+- **Position** : réglage fin au centimètre, pour tous les jeux ou jeu par jeu ; **Copier
+  vers…** recopie la position affichée vers d'autres jeux ; touche « centrer », touches du
+  menu en jeu et de « poser ici ».
 - **Programme** : mises à jour, réparation, désactivation complète, désinstallation,
   sauvegarde et restauration des profils.
 
