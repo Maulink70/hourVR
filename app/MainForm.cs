@@ -186,7 +186,7 @@ namespace HourVR
         {
             btnUpdate.Text = "Mettre à jour (10.10.10)";
             btnUpdate.Visible = true;
-            lblUpdate.Text = "Version 10.10.10 (build 1234, version de test)";
+            lblUpdate.Text = "Version 10.10-test (build 1234)";
             SetStatus("Mise à jour installée : version 10.10.10 (build 1234).");
         }
 
@@ -923,7 +923,7 @@ namespace HourVR
             chkDisable.Enabled = ok || disabled;
             lblState.Text = ok ? "Overlay installé et actif" : disabled ? "Overlay désactivé" : "Overlay non installé";
             lblState.ForeColor = ok ? Color.FromArgb(0, 128, 60) : Color.FromArgb(190, 80, 0);
-            lblVersion.Text = "Version " + BuildInfo.Version + " (build " + BuildInfo.Build + (BuildInfo.Channel == "stable" ? ")" : ", version de test)");
+            lblVersion.Text = "Version " + BuildInfo.Version + " (build " + BuildInfo.Build + ")";
             lblLayer.Text = ok ? "Overlay déclaré à OpenXR : il se charge avec chaque jeu OpenXR."
                 : disabled ? "Overlay désactivé : aucun jeu ne le charge. Décoche la case plus bas pour le réactiver."
                 : "Overlay absent : clique sur « Réparer l'installation ».";

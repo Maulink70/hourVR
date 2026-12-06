@@ -10,8 +10,7 @@ couches (NextLevelXR, RaceLab…). Elle fonctionne avec les jeux Direct3D 11 et 
 
 ## Installer
 
-1. Télécharge **hourVR.exe** : [dernière version](https://github.com/Maulink70/hourVR/releases/latest/download/hourVR.exe)
-   (ou, tant qu'il n'y a pas de version stable, la [version de test](https://github.com/Maulink70/hourVR/releases/download/dev/hourVR.exe)).
+1. Télécharge **hourVR.exe** : [dernière version](https://github.com/Maulink70/hourVR/releases/latest/download/hourVR.exe).
 2. Double-clique sur le fichier. Si Windows affiche « Windows a protégé votre ordinateur »,
    clique sur **Informations complémentaires**, puis **Exécuter quand même**
    (le programme n'est pas signé).
@@ -110,6 +109,10 @@ Le programme vérifie à chaque ouverture s'il existe une version plus récente 
 propose de l'installer : il n'y a rien à télécharger à la main. Onglet **Programme**,
 bouton **Vérifier les mises à jour** pour le faire sur demande.
 
+Pour essayer les nouveautés avant leur sortie, coche **Recevoir aussi les versions de test**
+dans le même onglet : les versions de test portent le nom de la version suivi de « -test »
+(« 1.0-test »). Décoche la case pour ne recevoir que les versions normales.
+
 ## En cas de souci
 
 - L'heure n'apparaît pas : ouvre hourVR, onglet **Programme**, **Réparer l'installation**.
@@ -132,5 +135,6 @@ third_party/  en-têtes OpenXR (Khronos, licence Apache 2.0)
 ```
 
 GitHub Actions compile tout à chaque push (`.github/workflows/build.yml`), lance les
-tests et publie le résultat : une version normale depuis `main`, la version de test
-`dev` depuis les autres branches. Le numéro de version se change dans le fichier `VERSION`.
+tests et publie le résultat : une version normale depuis `main` (« 1.0 »), la version de
+test depuis les autres branches (« 1.0-test »). Le numéro de version se change dans le
+fichier `VERSION`.

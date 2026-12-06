@@ -19,7 +19,7 @@ namespace HourVR
 
         public string Label
         {
-            get { return Version + " (build " + Build.ToString(CultureInfo.InvariantCulture) + (Test ? ", version de test)" : ")"); }
+            get { return Version + " (build " + Build.ToString(CultureInfo.InvariantCulture) + ")"; } // a test build has "-test" in its name
         }
     }
 
