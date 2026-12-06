@@ -156,7 +156,7 @@ bouton **Vérifier les mises à jour** pour le faire sur demande.
 
 Pour essayer les nouveautés avant leur sortie, coche **Recevoir aussi les versions de test**
 dans le même onglet : les versions de test portent le nom de la version suivi de « -test »
-(« 1.1-test »). Décoche la case pour ne recevoir que les versions normales.
+(« 1.2-test »). Décoche la case pour ne recevoir que les versions normales.
 
 ## En cas de souci
 
@@ -180,6 +180,6 @@ third_party/  en-têtes OpenXR (Khronos, licence Apache 2.0)
 ```
 
 GitHub Actions compile tout à chaque push (`.github/workflows/build.yml`), lance les
-tests et publie le résultat : une version normale depuis `main` (« 1.1 »), la version de
-test depuis les autres branches (« 1.1-test »). Le numéro de version se change dans le
+tests et publie le résultat : une version normale depuis `main` (« 1.2 »), la version de
+test depuis les autres branches (« 1.2-test »). Le numéro de version se change dans le
 fichier `VERSION`.
