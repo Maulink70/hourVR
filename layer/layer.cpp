@@ -715,17 +715,25 @@ void Overlay::workerMain() {
         }
         // The controller buttons of the commands do what their keys do. None counts while the menu
         // waits for the button that recentres to be pressed.
-        if (padToggle.poll(cfg.toggleButton, menu.learning)) {
+        // In the log: which command came from where, to understand a button that does something else.
+        const auto pressed = [&](PadTrigger& trigger, const PadButton& button, const char* what) {
+            if (!trigger.poll(button, menu.learning)) return false;
+            logf("button %d of %s: %s", button.button + 1, button.name.c_str(), what);
+            return true;
+        };
+        if (req.toggle || req.ack) logf("key: show / hide%s", req.ack ? " (stops the alarm)" : "");
+        if (req.menuToggle) logf("key: menu");
+        if (pressed(padToggle, cfg.toggleButton, "show / hide")) {
             if (ringing)
                 req.ack = true; // as the key: first silences a ringing alarm
             else
                 req.toggle = true;
         }
-        if (padMenu.poll(cfg.menuButton, menu.learning)) req.menuToggle = true;
-        if (padStop.poll(cfg.alarmStopButton, menu.learning)) req.alarmStop = true;
-        if (padSnooze.poll(cfg.alarmSnoozeButton, menu.learning)) req.alarmSnooze = true;
-        if (padPlace.poll(cfg.placeButton, menu.learning)) placeAskSeq++;
-        if (padCenter.poll(cfg.centerButton, menu.learning)) recenterSeq++;
+        if (pressed(padMenu, cfg.menuButton, "menu")) req.menuToggle = true;
+        if (pressed(padStop, cfg.alarmStopButton, "stop the alarm")) req.alarmStop = true;
+        if (pressed(padSnooze, cfg.alarmSnoozeButton, "ring again later")) req.alarmSnooze = true;
+        if (pressed(padPlace, cfg.placeButton, "place here")) placeAskSeq++;
+        if (pressed(padCenter, cfg.centerButton, "centre")) recenterSeq++;
         // The key in the game hides or shows for this session only: the next game starts as the
         // settings program says. Changing that setting takes over again at once.
         if (cfg.visible != seenVisible) {
@@ -771,6 +779,7 @@ void Overlay::workerMain() {
         if (req.menuToggle) {
             menuOpen = !menuOpen;
             menuTouched = tick;
+            logf("menu %s%s", menuOpen ? "opened" : "closed", cfg.peek ? " (glance mode)" : "");
             if (menuOpen) {
                 menuDrawn = false;
                 menuOpening = true;
@@ -837,7 +846,10 @@ void Overlay::workerMain() {
         }
         // The menu closes by itself after the chosen time without a key; every key starts the count again.
         const double menuIdle = std::chrono::duration<double>(tick - menuTouched).count();
-        if (menuOpen && menuIdle >= cfg.menuCloseSeconds) menuOpen = false;
+        if (menuOpen && menuIdle >= cfg.menuCloseSeconds) {
+            menuOpen = false;
+            logf("menu closed by itself after %d s", cfg.menuCloseSeconds);
+        }
         if ((unsavedPos || unsavedLook || unsavedAlarm) && (!menuOpen || tick - lastEdit > std::chrono::milliseconds(700))) {
             const bool moved = unsavedPos, look = unsavedLook;
             persist([](Ini&) {});

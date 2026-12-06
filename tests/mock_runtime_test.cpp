@@ -1373,6 +1373,33 @@ static void runScenario(HMODULE dll, Api apiKind, const wchar_t* tag) {
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
         api.setPad(pad, padLabel, -1);
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) == nullptr; }, 4000));
+        // Still in glance mode: the "show" button shows the clock and nothing else, the menu stays closed.
+        CHECK(findQuad(mock, mock.spaceView) == nullptr);
+        pressPad(3);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+        for (int i = 0; i < 8; i++) {
+            submitFrame(api, mock);
+            Sleep(50);
+            CHECK(findQuad(mock, mock.spaceView) == nullptr);
+        }
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) == nullptr; }, 4000));
+        // The menu button opens the menu; the clock is shown as long as the menu is open.
+        pressPad(4);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
+        // "Show" while the menu is open: the menu stays open.
+        pressPad(3);
+        Sleep(200);
+        submitFrame(api, mock);
+        CHECK(findQuad(mock, mock.spaceView) != nullptr);
+        pressPad(4);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) == nullptr; }, 4000));
+        // The menu button again, with the clock hidden: it opens once more.
+        pressPad(4);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) != nullptr; }));
+        pressPad(4);
+        CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceView) == nullptr; }));
         // Glance mode off: the clock is back, and the same button hides and shows it.
         change([](hourvr::Ini& ini) { ini.set("general", "coup_oeil", "0"); });
         CHECK(pump(api, mock, [&] { return findQuad(mock, mock.spaceLocal) != nullptr; }));
