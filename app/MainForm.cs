@@ -152,7 +152,7 @@ namespace HourVR
             Reload();
             RefreshState();
             if (startupError != null) SetStatus(startupError);
-            else if (justUpdated) SetStatus("Mise à jour installée : version " + BuildInfo.Version + " (build " + BuildInfo.Build + ").");
+            else if (justUpdated) SetStatus("Mise à jour installée : version " + BuildInfo.Name + ".");
 
             timer.Interval = 500;
             timer.Tick += delegate { OnTimer(); };
@@ -923,7 +923,7 @@ namespace HourVR
             chkDisable.Enabled = ok || disabled;
             lblState.Text = ok ? "Overlay installé et actif" : disabled ? "Overlay désactivé" : "Overlay non installé";
             lblState.ForeColor = ok ? Color.FromArgb(0, 128, 60) : Color.FromArgb(190, 80, 0);
-            lblVersion.Text = "Version " + BuildInfo.Version + " (build " + BuildInfo.Build + ")";
+            lblVersion.Text = "Version " + BuildInfo.Name;
             lblLayer.Text = ok ? "Overlay déclaré à OpenXR : il se charge avec chaque jeu OpenXR."
                 : disabled ? "Overlay désactivé : aucun jeu ne le charge. Décoche la case plus bas pour le réactiver."
                 : "Overlay absent : clique sur « Réparer l'installation ».";

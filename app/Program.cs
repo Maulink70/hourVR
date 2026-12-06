@@ -112,12 +112,14 @@ namespace HourVR
                 return;
             }
 
-            string question = installed < 0
-                ? "Installer hourVR sur ce PC ?\r\n\r\n"
+            // A program file left behind without the overlay declared (an uninstall that could not finish,
+            // for instance) is not an installation: the question is the one of a first installation.
+            string question = !complete
+                ? "Installer hourVR " + BuildInfo.Name + " sur ce PC ?\r\n\r\n"
                   + "• Le programme est copié dans " + Installer.InstallDir + "\r\n"
                   + "• L'overlay est déclaré à OpenXR : Windows demandera une autorisation, une seule fois\r\n"
                   + "• Un raccourci « hourVR » est créé sur le bureau et dans le menu Démarrer"
-                : "Mettre à jour hourVR vers la version " + BuildInfo.Version + " (build " + BuildInfo.Build + ") ?";
+                : "Mettre à jour hourVR vers la version " + BuildInfo.Name + " ?";
             if (MessageBox.Show(question, "hourVR", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
 
             string error = Installer.Install();

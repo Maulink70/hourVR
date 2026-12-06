@@ -50,7 +50,7 @@ namespace HourVR
         {
             var backup = new IniFile();
             backup.Set(Marker, "programme", "hourVR");
-            backup.Set(Marker, "version", BuildInfo.Version + " (build " + BuildInfo.Build + ")");
+            backup.Set(Marker, "version", BuildInfo.Name);
             foreach (BackupItem item in chosen)
                 foreach (string section in item.Sections)
                     if (HasSection(source, section)) backup.CopySectionFrom(source, section);

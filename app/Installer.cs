@@ -334,10 +334,14 @@ namespace HourVR
             catch (Exception)
             {
             }
-            // The running program cannot delete itself: a hidden command does it once we have quit.
+            // The running program cannot delete itself: a hidden command does it once we have quit. It tries
+            // again every second for two minutes, so a message still on screen does not leave the program behind.
+            string exe = "\"" + InstalledExe + "\"";
+            string wait = "(for /l %i in (1,1,120) do @if exist " + exe + " (del /q " + exe + " >nul 2>&1 & ping -n 2 127.0.0.1 >nul))";
+            string temp = " & rmdir /s /q \"" + Path.Combine(Path.GetTempPath(), "hourVR") + "\" >nul 2>&1"; // copy used to read the controllers
             string command = keepSettings
-                ? "/c ping -n 3 127.0.0.1 >nul & del /q \"" + InstalledExe + "\" \"" + LogPath + "\" \"" + Path.Combine(InstallDir, "*.old*") + "\""
-                : "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + InstallDir + "\"";
+                ? "/c " + wait + " & del /q \"" + LogPath + "\" \"" + Path.Combine(InstallDir, "*.old*") + "\"" + temp
+                : "/c " + wait + " & rmdir /s /q \"" + InstallDir + "\"" + temp;
             try
             {
                 Process.Start(new ProcessStartInfo("cmd.exe", command)

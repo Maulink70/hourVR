@@ -2,7 +2,7 @@ name: build
 
 # Every push builds the overlay and the program, runs the tests, and publishes the result:
 #   - on main: a normal release (what "Vérifier les mises à jour" installs), named after the
-#     VERSION file without its last ".0": "1.0"
+#     VERSION file without its last ".0" and counted per version: "1.0 (build 01)", "1.0 (build 02)"...
 #   - on any other branch: the test version, named the same with "-test": "1.0-test". It is not a
 #     release (the releases page shows production only): its files replace those of the branch
 #     "versions-test", where the program looks when "Recevoir aussi les versions de test" is ticked.
@@ -37,8 +37,21 @@ jobs:
           # The name people see: "1.0" in production, "1.0-test" for a test build.
           $label = $version -replace '\.0$', ''
           if ($channel -ne 'stable') { $label = "$label-test" }
+          # The build number people see. Production builds are counted per version (1.0 build 01, 02...),
+          # from the tags already there; a test build shows the number of this run. The run number
+          # ("build") stays what tells the program which of two versions is the newer one.
+          $shown = [int]$build
+          if ($channel -eq 'stable') {
+            $tags = @(gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/v$label-b" --jq '.[].ref')
+            if ($LASTEXITCODE) { Write-Error "could not list the tags"; exit 1 }
+            $shown = $tags.Count + 1
+          }
+          $shown = '{0:00}' -f $shown
+          $name = "$label (build $shown)"
           "version=$version" >> $env:GITHUB_OUTPUT
           "label=$label" >> $env:GITHUB_OUTPUT
+          "shown=$shown" >> $env:GITHUB_OUTPUT
+          "name=$name" >> $env:GITHUB_OUTPUT
           "build=$build" >> $env:GITHUB_OUTPUT
           "channel=$channel" >> $env:GITHUB_OUTPUT
           $code = @"
@@ -49,11 +62,12 @@ jobs:
                   public static readonly string Version = "$label";
                   public static readonly int Build = $build;
                   public static readonly string Channel = "$channel";
+                  public static readonly string Name = "$name";
               }
           }
           "@
           Set-Content -Path app/BuildInfo.cs -Value $code -Encoding utf8
-          Write-Host "hourVR $label build $build ($channel)"
+          Write-Host "hourVR $name, run $build ($channel)"
 
       - name: Build the overlay
         shell: pwsh
@@ -87,6 +101,7 @@ jobs:
             "version=${{ steps.v.outputs.label }}",
             "build=${{ steps.v.outputs.build }}",
             "channel=${{ steps.v.outputs.channel }}",
+            "nom=${{ steps.v.outputs.name }}",
             "sha256=$sha",
             "commit=$env:GITHUB_SHA"
           )
@@ -160,11 +175,9 @@ jobs:
           $version = '${{ steps.v.outputs.label }}'
           $build = '${{ steps.v.outputs.build }}'
           if ('${{ steps.v.outputs.channel }}' -eq 'stable') {
-            $tag = "v$version"
-            gh release view $tag *> $null
-            if ($LASTEXITCODE -eq 0) { $tag = "v$version.$build" }
+            $tag = "v$version-b${{ steps.v.outputs.shown }}"
             gh release create $tag out/hourVR.exe out/version.txt --target $env:GITHUB_SHA --latest `
-              --title "hourVR $version (build $build)" `
+              --title "hourVR ${{ steps.v.outputs.name }}" `
               --notes "Télécharge hourVR.exe et lance-le. Les mises à jour suivantes se font depuis le programme."
           } else {
             # A branch holding only the current test version, replaced each time (one commit, no history).
@@ -174,7 +187,7 @@ jobs:
             Set-Content -Path "$work/README.md" -Encoding utf8 -Value @(
               "# hourVR - version de test",
               "",
-              "Fichiers de la version de test en cours ($version, build $build), installés par le programme",
+              "Fichiers de la version de test en cours (${{ steps.v.outputs.name }}), installés par le programme",
               "quand la case « Recevoir aussi les versions de test » est cochée. Pour une utilisation normale,",
               "prends la dernière version publiée : https://github.com/$env:GITHUB_REPOSITORY/releases/latest"
             )
@@ -182,7 +195,7 @@ jobs:
             git -C $work config user.name 'github-actions[bot]'
             git -C $work config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git -C $work add -A
-            git -C $work commit -q -m "hourVR $version (build $build)"
+            git -C $work commit -q -m "hourVR ${{ steps.v.outputs.name }}"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             git -C $work push -q -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" versions-test
           }

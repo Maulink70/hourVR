@@ -12,6 +12,7 @@ namespace HourVR
     internal sealed class UpdateInfo
     {
         public string Version = "";
+        public string Name = ""; // as shown to the player
         public int Build;
         public string Sha256 = "";
         public string BaseUrl = "";
@@ -19,7 +20,8 @@ namespace HourVR
 
         public string Label
         {
-            get { return Version + " (build " + Build.ToString(CultureInfo.InvariantCulture) + ")"; } // a test build has "-test" in its name
+            // The name as published ("1.0 (build 01)", "1.0-test (build 19)"); "Build" only says which one is newer.
+            get { return Name.Length > 0 ? Name : Version + " (build " + Build.ToString(CultureInfo.InvariantCulture) + ")"; }
         }
     }
 
@@ -62,6 +64,7 @@ namespace HourVR
                 if (key == "version") info.Version = value;
                 else if (key == "build") int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out info.Build);
                 else if (key == "sha256") info.Sha256 = value.ToLowerInvariant();
+                else if (key == "nom") info.Name = value;
             }
             return info.Build > 0 && info.Sha256.Length == 64 ? info : null;
         }
