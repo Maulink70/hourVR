@@ -24,14 +24,21 @@ namespace HourVR
     }
 
     /// <summary>
-    /// Updates from the GitHub releases of the project. Each release carries "hourVR.exe" and a small
+    /// Updates from GitHub. A normal version is a release of the project; a test version is not shown
+    /// there: it sits on a branch of its own, read file by file. Both carry "hourVR.exe" and a small
     /// "version.txt" (version, build number, SHA-256 of the exe).
     /// </summary>
     internal static class Updater
     {
         public const string ProjectUrl = "https://github.com/Maulink70/hourVR";
         private const string StableUrl = ProjectUrl + "/releases/latest/download/";
-        private const string TestUrl = ProjectUrl + "/releases/download/dev/";
+        private const string TestUrl = "https://raw.githubusercontent.com/Maulink70/hourVR/versions-test/";
+
+        // Files read from a branch are kept a few minutes by GitHub's servers; a changing address asks for the current one.
+        private static string Fresh(string url)
+        {
+            return url.StartsWith(TestUrl, StringComparison.Ordinal) ? url + "?t=" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) : url;
+        }
 
         private static WebClient NewClient()
         {
@@ -65,7 +72,7 @@ namespace HourVR
             {
                 using (WebClient client = NewClient())
                 {
-                    string text = client.DownloadString(baseUrl + "version.txt");
+                    string text = client.DownloadString(Fresh(baseUrl + "version.txt"));
                     return ParseVersionFile(text, baseUrl, test);
                 }
             }
@@ -125,7 +132,7 @@ namespace HourVR
             try
             {
                 Directory.CreateDirectory(dir);
-                using (WebClient client = NewClient()) client.DownloadFile(update.BaseUrl + "hourVR.exe", fresh);
+                using (WebClient client = NewClient()) client.DownloadFile(Fresh(update.BaseUrl + "hourVR.exe"), fresh);
             }
             catch (Exception e)
             {

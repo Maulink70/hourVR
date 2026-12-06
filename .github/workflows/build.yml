@@ -3,7 +3,9 @@ name: build
 # Every push builds the overlay and the program, runs the tests, and publishes the result:
 #   - on main: a normal release (what "Vérifier les mises à jour" installs), named after the
 #     VERSION file without its last ".0": "1.0"
-#   - on any other branch: the rolling test release "dev", named the same with "-test": "1.0-test"
+#   - on any other branch: the test version, named the same with "-test": "1.0-test". It is not a
+#     release (the releases page shows production only): its files replace those of the branch
+#     "versions-test", where the program looks when "Recevoir aussi les versions de test" is ticked.
 
 on:
   push:
@@ -157,7 +159,6 @@ jobs:
         run: |
           $version = '${{ steps.v.outputs.label }}'
           $build = '${{ steps.v.outputs.build }}'
-          $captures = @(Get-ChildItem build/captures/*.png -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
           if ('${{ steps.v.outputs.channel }}' -eq 'stable') {
             $tag = "v$version"
             gh release view $tag *> $null
@@ -166,11 +167,24 @@ jobs:
               --title "hourVR $version (build $build)" `
               --notes "Télécharge hourVR.exe et lance-le. Les mises à jour suivantes se font depuis le programme."
           } else {
-            gh release delete dev --cleanup-tag --yes *> $null
-            Start-Sleep -Seconds 3
-            gh release create dev out/hourVR.exe out/version.txt @captures --target $env:GITHUB_SHA --prerelease `
-              --title "hourVR $version (build $build)" `
-              --notes "Version de test construite automatiquement depuis la branche $env:GITHUB_REF_NAME. Les images jointes viennent des tests automatiques."
+            # A branch holding only the current test version, replaced each time (one commit, no history).
+            $work = Join-Path $env:RUNNER_TEMP 'versions-test'
+            New-Item -ItemType Directory -Force $work | Out-Null
+            Copy-Item out/hourVR.exe, out/version.txt $work
+            Set-Content -Path "$work/README.md" -Encoding utf8 -Value @(
+              "# hourVR - version de test",
+              "",
+              "Fichiers de la version de test en cours ($version, build $build), installés par le programme",
+              "quand la case « Recevoir aussi les versions de test » est cochée. Pour une utilisation normale,",
+              "prends la dernière version publiée : https://github.com/$env:GITHUB_REPOSITORY/releases/latest"
+            )
+            git -C $work init -q -b versions-test
+            git -C $work config user.name 'github-actions[bot]'
+            git -C $work config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git -C $work add -A
+            git -C $work commit -q -m "hourVR $version (build $build)"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            git -C $work push -q -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" versions-test
           }
           exit $LASTEXITCODE
 
@@ -179,7 +193,15 @@ jobs:
         run: |
           $dir = "$env:ProgramData\hourVR"
           if ('${{ steps.v.outputs.channel }}' -ne 'stable') {
-            # The installed program pretends to be build 0 and updates itself from the release just published.
+            # GitHub's servers may hand out the previous test version for a few minutes: wait for this one.
+            $url = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/versions-test/version.txt"
+            for ($i = 0; $i -lt 40; $i++) {
+              try { $seen = (Invoke-WebRequest -Uri "$($url)?t=$([DateTime]::UtcNow.Ticks)" -UseBasicParsing).Content } catch { $seen = '' }
+              if ($seen -match "(?m)^build=${{ steps.v.outputs.build }}\s*$") { break }
+              Start-Sleep -Seconds 15
+            }
+            if ($seen -notmatch "(?m)^build=${{ steps.v.outputs.build }}\s*$") { Write-Error "the test version published is not served yet: $seen"; exit 1 }
+            # The installed program pretends to be build 0 and updates itself from the test version just published.
             $env:HOURVR_TEST = '1'
             $env:HOURVR_TEST_BUILD = '0'
             $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--update-silent' -Wait -PassThru
