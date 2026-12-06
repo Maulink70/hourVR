@@ -206,23 +206,22 @@ jobs:
         run: |
           $dir = "$env:ProgramData\hourVR"
           if ('${{ steps.v.outputs.channel }}' -ne 'stable') {
-            # GitHub's servers may hand out the previous test version for a few minutes: wait for this one.
-            $url = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/versions-test/version.txt"
-            for ($i = 0; $i -lt 40; $i++) {
-              try { $seen = (Invoke-WebRequest -Uri "$($url)?t=$([DateTime]::UtcNow.Ticks)" -UseBasicParsing).Content } catch { $seen = '' }
-              if ($seen -match "(?m)^build=${{ steps.v.outputs.build }}\s*$") { break }
-              Start-Sleep -Seconds 15
-            }
-            if ($seen -notmatch "(?m)^build=${{ steps.v.outputs.build }}\s*$") { Write-Error "the test version published is not served yet: $seen"; exit 1 }
-            # The installed program pretends to be build 0 and updates itself from the test version just published.
+            # The installed program pretends to be build 0 and updates itself from the test version just
+            # published. GitHub's servers may still hand out the previous test version for a moment: the
+            # program then installs that one, and the next try brings this one.
             $env:HOURVR_TEST = '1'
             $env:HOURVR_TEST_BUILD = '0'
-            $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--update-silent' -Wait -PassThru
-            Write-Host "update: exit $($p.ExitCode) - $(Get-Content "$env:TEMP\hourVR-cli.log" -ErrorAction SilentlyContinue)"
-            if ($p.ExitCode -ne 0) { exit 1 }
             $published = (Get-FileHash out/hourVR.exe -Algorithm SHA256).Hash
-            $installed = (Get-FileHash "$dir\hourVR.exe" -Algorithm SHA256).Hash
-            if ($published -ne $installed) { Write-Error "the installed program is not the published one"; exit 1 }
+            $done = $false
+            for ($try = 1; $try -le 15 -and -not $done; $try++) {
+              $p = Start-Process -FilePath "$dir\hourVR.exe" -ArgumentList '--update-silent' -Wait -PassThru
+              Write-Host "update (try $try): exit $($p.ExitCode) - $(Get-Content "$env:TEMP\hourVR-cli.log" -ErrorAction SilentlyContinue)"
+              Start-Sleep -Seconds 3
+              $installed = (Get-FileHash "$dir\hourVR.exe" -Algorithm SHA256).Hash
+              $done = ($p.ExitCode -eq 0 -and $published -eq $installed)
+              if (-not $done) { Start-Sleep -Seconds 30 }
+            }
+            if (-not $done) { Write-Error "the installed program is not the published one"; exit 1 }
             if (-not (Get-ChildItem "$dir\hourVR.exe.old*")) { Write-Error "the previous program was not set aside: no swap happened"; exit 1 }
             $buildNow = (Get-Item "$dir\hourVR.exe").VersionInfo.FilePrivatePart
             if ($buildNow -ne ${{ steps.v.outputs.build }}) { Write-Error "installed build is $buildNow"; exit 1 }
